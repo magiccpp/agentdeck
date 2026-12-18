@@ -18,7 +18,7 @@ HELP = [
     "j k  ^F ^B ^D ^U  H M L    move",
     "gg  G  5G  :5              go to row",
     "Enter      resume session",
-    "O          new session (O s = shell)",
+    "a          new session (a s = shell)",
     ":term [dir]  :sh           new shell",
     "dd  3dd  dj  dG  dgg       delete",
     "V … d      visual select, delete",
@@ -27,11 +27,11 @@ HELP = [
     "u          undo delete (not opencode)",
     "r          rename",
     "m          star (keep on top)",
-    "c o p U    continue the session in",
-    "    Claude opencode coPilot cUrsor",
+    "c o p U x  continue the session in",
+    "  Claude opencode coPilot cUrsor codeX",
     "/ ?  n N   search, next, previous",
     "Esc  :noh  clear search",
-    "fc fo fp fu fa   filter by agent",
+    "fc fo fp fu fx   only that agent, fa all",
     "Space      select single rows",
     "yy         yank resume command",
     "^L  :e     reload history",
@@ -42,13 +42,17 @@ HELP = [
     "gt         Sessions <-> Files tab",
     "gf         browse the session's folder",
     "Files: Enter/l open in vim, h/- up,",
-    "  ~ home, gh dot files, o new session,",
+    "  ~ home, gh dot files, a new session,",
     "  m favourite (stays on top)  :fav",
     ":e file  :Ex dir  :cd dir",
     "",
     "Anywhere: Tab next window, Alt-0..4,",
     "Alt-s layout, Alt-z zoom, Alt-i real Tab",
 ]
+
+# one key hands the selected session to that agent (U and x: u is undo, c is Claude)
+SWITCH = {"c": "claude", "o": "opencode", "p": "copilot", "U": "cursor", "x": "codex"}
+
 
 def width(s):
     return sum(2 if unicodedata.east_asian_width(c) in "WF" else (0 if unicodedata.combining(c) else 1)
@@ -116,7 +120,7 @@ class Sidebar:
         except Exception:
             self.state = {}
         self.starred = set(self.state.get("starred", []))
-        self.marked = set()                 # keys selected with Space / a
+        self.marked = set()                 # keys selected with Space
         self.titles = self.state.get("titles", {})      # our own names, by session key
         self.sessions, self.errors = [], {}
         self.view = []
@@ -197,7 +201,7 @@ class Sidebar:
             self.panes = t.panes()
 
     def adopt_new(self):
-        """Tie a window started with `n` to its history entry once the agent has written one."""
+        """Tie a window started with `a` to its history entry once the agent has written one."""
         taken = {p.key for p in self.panes}
         for p in self.panes:
             if not p.key.startswith("new:") or p.key not in self.launched:
@@ -252,7 +256,7 @@ class Sidebar:
             if p.key == s.key:              # already running: just go there
                 t.focus(p.slot)
                 return
-        argv = src.command(s.agent, s.id)
+        argv = src.command(s.agent, s.id, path=s.path)
         if not argv:
             return self.note("%s is not installed here" % src.AGENTS[s.agent]["name"])
         cwd = s.cwd or src.HOME
@@ -441,8 +445,10 @@ class Sidebar:
             self.note("use :fav to star a folder from inside it", 4)
         elif ch == "m" and cur:                              # star, like a session
             self.toggle_fav(cur[2])
-        elif ch in ("o", "O"):                               # new agent session in this folder
+        elif ch == "a":                                      # new agent session in this folder
             self.mode = "new_agent"
+        elif ch in ("o", "O"):
+            self.note("a  starts a new session", 4)
         elif ch in ("/", "?"):
             self.mode = "search"
         elif ch == ":":
@@ -555,7 +561,7 @@ class Sidebar:
 
     def yank(self):
         s = self.current()
-        argv = src.command(s.agent, s.id) or [src.AGENTS[s.agent]["bins"][0], "--resume", s.id]
+        argv = src.command(s.agent, s.id, path=s.path) or [src.AGENTS[s.agent]["bins"][0], "--resume", s.id]
         t.tmux("set-buffer", "-w", "--", "cd %s && %s" % (
             shlex.quote(s.cwd or src.HOME), " ".join(shlex.quote(a) for a in argv)))
         self.note("resume command yanked")
@@ -830,8 +836,11 @@ class Sidebar:
         # prompt / message line
         line, attr = "", bold
         if self.mode == "new_agent":
-            line = "New: " + " ".join("%s=%s" % (src.AGENTS[a]["tag"].lower(), a[:6]) for a in src.ORDER
-                                      if src.find_bin(a)) + " s=sh"
+            opts = [(src.AGENTS[a]["tag"].lower(), a) for a in src.ORDER if src.find_bin(a)] + [("s", "shell")]
+            for n in (8, 6, 4, 3, 2):               # names as long as the panel has room for
+                line = "New: " + " ".join("%s=%s" % (k, a[:n]) for k, a in opts)
+                if len(line) < w - 1:
+                    break
         elif self.mode == "new_dir":
             line = "Folder: " + self.text[-(w - 11):] + "_"
         elif self.mode == "cmd":
@@ -853,7 +862,7 @@ class Sidebar:
             line, attr = "! " + "; ".join("%s %s" % kv for kv in self.errors.items()), dim
         else:
             line, attr = ("⏎ open  - up  m fav  gt sessions" if self.files_tab
-                          else ":h help  / search  O new  dd del"), dim
+                          else ":h help  / search  a new  dd del"), dim
         self.put(h - 1, 0, " " + line, attr)
         showcmd = self.count + {"\x17": "^W", "dg": "dg"}.get(self.op, self.op)
         if showcmd and self.mode == "list":                 # pending count / operator, like vim's showcmd
@@ -996,18 +1005,20 @@ class Sidebar:
             self.on_files_key(ch)
         elif ch in ("n", "N"):
             self.note("E35: No previous search pattern")
-        elif ch in ("d", "x") and (vr or self.marked):      # a selection is deleted at once
+        elif ch == "d" and (vr or self.marked):              # a selection is deleted at once
             self.delete_selection()
-        elif ch in ("c", "o", "p", "U") and cur and not vr:  # continue it in that agent
-            self.switch_session(cur, {"c": "claude", "o": "opencode", "p": "copilot", "U": "cursor"}[ch])
+        elif ch in SWITCH and cur and not vr:                # continue it in that agent
+            self.switch_session(cur, SWITCH[ch])
         elif ch in ("g", "d", "y", "Z", "f", "\x17"):  # wait for the second key
             self.op, self.opcount = ch, cnt
         elif ch in ("\n", "\r", curses.KEY_ENTER):
             if cur:
                 self.visual = None
                 self.open_session(cur)
-        elif ch == "O":
+        elif ch == "a":
             self.mode = "new_agent"
+        elif ch == "O":                                      # where it used to be: too close to o
+            self.note("a  starts a new session", 4)
         elif ch == "m" and cur:
             if vr:                                           # star the whole selection
                 self.starred |= {s.key for s in self.view[vr[0]:vr[1] + 1]}
@@ -1139,6 +1150,7 @@ class Sidebar:
                                          ("opencode", curses.COLOR_CYAN),
                                          ("copilot", curses.COLOR_MAGENTA),
                                          ("cursor", 75 if many else curses.COLOR_BLUE),
+                                         ("codex", 149 if many else curses.COLOR_GREEN),
                                          ("star", 220 if many else curses.COLOR_YELLOW),
                                          ("open", curses.COLOR_GREEN), ("shell", curses.COLOR_GREEN),
                                          ("edit", curses.COLOR_GREEN)), 1):

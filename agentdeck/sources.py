@@ -1,4 +1,4 @@
-"""Session history readers for Claude Code, opencode, Copilot CLI and Cursor CLI.
+"""Session history readers for Claude Code, opencode, Copilot CLI, Cursor CLI and Codex CLI.
 
 Each reader returns Session objects; delete() removes one; command() builds
 the argv that starts a new session or resumes an existing one.
@@ -22,8 +22,9 @@ AGENTS = {
     "opencode": {"name": "opencode",    "tag": "O", "bins": ["opencode"]},
     "copilot":  {"name": "Copilot CLI", "tag": "P", "bins": ["copilot"]},
     "cursor":   {"name": "Cursor CLI",  "tag": "U", "bins": ["cursor-agent", "agent"]},
+    "codex":    {"name": "Codex CLI",   "tag": "X", "bins": ["codex"]},
 }
-ORDER = ["claude", "opencode", "copilot", "cursor"]
+ORDER = ["claude", "opencode", "copilot", "cursor", "codex"]
 
 
 @dataclass
@@ -63,6 +64,17 @@ def cursor_dir():
     return os.environ.get("CURSOR_CONFIG_DIR") or os.path.join(HOME, ".cursor")
 
 
+def codex_dirs():
+    """Every Codex home there is: $CODEX_HOME, ~/.codex, and the snap package's own."""
+    out = []
+    for d in (os.environ.get("CODEX_HOME"), os.path.join(HOME, ".codex"),
+              os.path.join(HOME, "snap", "codex", "current")):
+        d = os.path.realpath(d) if d else ""
+        if d and d not in out and os.path.isdir(d):
+            out.append(d)
+    return out
+
+
 def data_dir():
     d = os.path.join(_xdg("XDG_DATA_HOME", ".local/share"), "agentdeck")
     os.makedirs(d, exist_ok=True)
@@ -80,34 +92,44 @@ def config_dir():
 _bin_cache = {}
 
 
-def find_bin(agent):
-    """Absolute path of the agent's CLI, or None if it is not installed."""
-    if agent in _bin_cache:
-        return _bin_cache[agent]
-    found = None
+def _bins(agent):
+    """Every installed executable of the agent, the one the shell would run first."""
     extra = [os.path.join(HOME, ".local/bin"), os.path.join(HOME, ".opencode/bin"),
              os.path.join(HOME, ".npm-global/bin"), os.path.join(HOME, ".cursor/bin"),
-             "/usr/local/bin"]
+             os.path.join(HOME, ".local/node/bin"), "/usr/local/bin", "/snap/bin"]
     extra += sorted(glob.glob(os.path.join(HOME, ".nvm/versions/node/*/bin")), reverse=True)
+    out = []
     for name in AGENTS[agent]["bins"]:
-        found = shutil.which(name)
-        if not found:
-            for d in extra:
-                p = os.path.join(d, name)
-                if os.path.isfile(p) and os.access(p, os.X_OK):
-                    found = p
-                    break
-        if found:
-            break
-    _bin_cache[agent] = found
-    return found
+        for d in os.environ.get("PATH", "").split(os.pathsep) + extra:
+            p = os.path.join(d, name)
+            if d and p not in out and os.path.isfile(p) and os.access(p, os.X_OK):
+                out.append(p)
+    return out
 
 
-def command(agent, sid=None, prompt=None):
+def find_bin(agent):
+    """Absolute path of the agent's CLI, or None if it is not installed."""
+    if agent not in _bin_cache:
+        _bin_cache[agent] = next(iter(_bins(agent)), None)
+    return _bin_cache[agent]
+
+
+def _codex_bin(path):
+    """The codex that owns a session file: the snap package keeps a history of its own,
+    which another installation's `codex resume` does not find (and the other way round)."""
+    snap_home = os.path.realpath(os.path.join(HOME, "snap", "codex")) + os.sep
+    want = os.path.realpath(path).startswith(snap_home)
+    for exe in _bins("codex"):
+        if (exe.startswith("/snap/") or os.path.realpath(exe).endswith("/snap")) == want:
+            return exe
+    return find_bin("codex")
+
+
+def command(agent, sid=None, prompt=None, path=""):
     """argv that starts (sid=None) or resumes a session. None if not installed.
 
-    A new session can be given its first prompt."""
-    exe = find_bin(agent)
+    A new session can be given its first prompt; path is the resumed session's file."""
+    exe = _codex_bin(path) if agent == "codex" and sid and path else find_bin(agent)
     if not exe:
         return None
     if sid is None and prompt:
@@ -118,6 +140,8 @@ def command(agent, sid=None, prompt=None):
         return [exe, "--session", sid]
     if agent == "copilot":
         return [exe, "--resume=" + sid]    # the separate-argument form is not accepted
+    if agent == "codex":
+        return [exe, "resume", sid]
     return [exe, "--resume", sid]      # claude, cursor
 
 
@@ -136,6 +160,38 @@ def _one_line(text, limit=200):
 
 def _ro(path):
     return sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=2)
+
+
+def _cached(name, paths, parse):
+    """[(path, stat, parsed dict)] for the files; only files that changed since the last call are parsed."""
+    cache_file = os.path.join(data_dir(), name)
+    try:
+        cache = json.load(open(cache_file))
+    except Exception:
+        cache = {}
+    out, fresh, dirty = [], {}, False
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        sig = [st.st_mtime, st.st_size]
+        ent = cache.get(path)
+        if not ent or ent.get("sig") != sig:
+            try:
+                ent = parse(path)
+            except Exception:
+                continue
+            ent["sig"] = sig
+            dirty = True
+        fresh[path] = ent
+        out.append((path, st, ent))
+    if dirty or len(fresh) != len(cache):
+        try:
+            json.dump(fresh, open(cache_file, "w"))
+        except OSError:
+            pass
+    return out
 
 
 # ---------------------------------------------------------------- Claude Code
@@ -175,37 +231,14 @@ def _claude_parse(path):
 
 
 def load_claude():
-    cache_file = os.path.join(data_dir(), "claude-cache.json")
-    try:
-        cache = json.load(open(cache_file))
-    except Exception:
-        cache = {}
-    out, fresh, dirty = [], {}, False
-    for path in glob.glob(os.path.join(claude_dir(), "projects", "*", "*.jsonl")):
-        try:
-            st = os.stat(path)
-        except OSError:
-            continue
-        sig = [st.st_mtime, st.st_size]
-        ent = cache.get(path)
-        if not ent or ent.get("sig") != sig:
-            try:
-                ent = _claude_parse(path)
-            except Exception:
-                continue
-            ent["sig"] = sig
-            dirty = True
-        fresh[path] = ent
+    out = []
+    for path, st, ent in _cached("claude-cache.json",
+                                 glob.glob(os.path.join(claude_dir(), "projects", "*", "*.jsonl")), _claude_parse):
         if ent["empty"]:
             continue
         sid = os.path.basename(path)[:-6]
         out.append(Session("claude", sid, ent["title"] or "(untitled)", ent["cwd"],
                            st.st_mtime, ent["created"] or st.st_mtime, path))
-    if dirty or len(fresh) != len(cache):
-        try:
-            json.dump(fresh, open(cache_file, "w"))
-        except OSError:
-            pass
     return out
 
 
@@ -328,6 +361,85 @@ def load_cursor(known_cwds=()):
     return out
 
 
+# ---------------------------------------------------------------- Codex CLI
+
+def _codex_wrapper(text):
+    """Context that Codex records as a user message: AGENTS.md, <environment_context> and the like."""
+    return text.lstrip().startswith(("<", "# AGENTS.md instructions"))
+
+
+def _codex_parse(path):
+    """Id, folder, creation time and first prompt from the head of one rollout file."""
+    sid = cwd = title = ""
+    created, sub = 0.0, False
+    with open(path, errors="replace") as f:
+        for n, line in enumerate(f):
+            if n >= 400:
+                break
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            p = d.get("payload") if isinstance(d.get("payload"), dict) else d
+            if d.get("type") == "session_meta" or (n == 0 and "id" in d):   # the latter: before 0.30
+                sid, cwd = p.get("id") or "", p.get("cwd") or ""
+                created = _iso(p.get("timestamp") or d.get("timestamp"))
+                sub = isinstance(p.get("source"), dict) or p.get("thread_source") == "subagent"   # not the user's
+            elif d.get("type") == "event_msg" and p.get("type") == "user_message":
+                title = p.get("message") or ""
+            elif p.get("type") == "message" and p.get("role") == "user":
+                text = _content_text(p.get("content"))
+                title = "" if _codex_wrapper(text) else text
+            if title.strip():
+                break
+    return {"id": sid, "title": _one_line(title), "cwd": cwd, "created": created,
+            "empty": sub or not sid or not title.strip()}
+
+
+def _codex_names(home):
+    """{session id: name} that Codex itself shows for a session, where it keeps one."""
+    names = {}
+    dbs = sorted(glob.glob(os.path.join(home, "state_*.sqlite")),
+                 key=lambda p: int("".join(c for c in os.path.basename(p) if c.isdigit()) or 0))
+    if dbs:
+        try:
+            con = _ro(dbs[-1])
+            try:
+                cols = {r[1] for r in con.execute("pragma table_info(threads)")}
+                q = "select id, %s from threads" % ("coalesce(nullif(name, ''), title)" if "name" in cols else "title")
+                names.update((i, t) for i, t in con.execute(q) if t)
+            finally:
+                con.close()
+        except sqlite3.Error:
+            pass
+    try:                                            # names given with /rename
+        for line in open(os.path.join(home, "session_index.jsonl"), errors="replace"):
+            d = json.loads(line)
+            if d.get("id") and d.get("thread_name"):
+                names[d["id"]] = d["thread_name"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return names
+
+
+def load_codex():
+    """<home>/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl; archived sessions live elsewhere."""
+    out, seen = [], set()
+    for home in codex_dirs():
+        names = None
+        for path, st, ent in _cached("codex-cache-%s.json" % hashlib.md5(home.encode()).hexdigest()[:8],
+                                     glob.glob(os.path.join(home, "sessions", "*", "*", "*", "rollout-*.jsonl")),
+                                     _codex_parse):
+            if ent["empty"] or ent["id"] in seen:
+                continue                # no prompt yet (nothing to resume), or a sub-agent's session
+            seen.add(ent["id"])
+            if names is None:
+                names = _codex_names(home)
+            out.append(Session("codex", ent["id"], _one_line(names.get(ent["id"]) or ent["title"]),
+                               ent["cwd"], st.st_mtime, ent["created"] or st.st_mtime, path))
+    return out
+
+
 # ---------------------------------------------------------------- transcript / handoff
 
 def _short(x, limit):
@@ -345,7 +457,7 @@ def _content_text(c):
         if not isinstance(x, dict):
             continue
         t = x.get("type")
-        if t == "text":
+        if t in ("text", "input_text", "output_text"):
             out.append(x.get("text", ""))
         elif t in ("tool_use", "tool-call"):
             out.append("[tool %s: %s]" % (x.get("name") or x.get("toolName", "?"),
@@ -417,10 +529,34 @@ def _transcript_cursor(s):
         con.close()
 
 
+def _transcript_codex(s):
+    for line in open(s.path, errors="replace"):
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        # one response item per line; before 0.30 without the {"type", "payload"} envelope
+        p = d.get("payload") if d.get("type") == "response_item" else None if "payload" in d else d
+        if not isinstance(p, dict):
+            continue
+        t = p.get("type")
+        if t == "message" and p.get("role") in ("user", "assistant"):
+            text = _content_text(p.get("content"))
+            if p["role"] == "assistant" or not _codex_wrapper(text):
+                yield p["role"], text
+        elif t in ("function_call", "custom_tool_call", "local_shell_call"):
+            yield "assistant", "[tool %s: %s]" % (
+                p.get("name") or "shell", _short(p.get("arguments") or p.get("input") or p.get("action") or "", 300))
+        elif t in ("function_call_output", "custom_tool_call_output"):
+            out = p.get("output") or ""
+            yield "assistant", "[result: %s]" % _short(_content_text(out) if isinstance(out, list) else out, 400)
+
+
 def transcript(s):
     """[(role, text)] of a session: what was said, with tool calls reduced to one line each."""
     fn = {"claude": _transcript_claude, "opencode": _transcript_opencode,
-          "copilot": _transcript_copilot, "cursor": _transcript_cursor}[s.agent]
+          "copilot": _transcript_copilot, "cursor": _transcript_cursor,
+          "codex": _transcript_codex}[s.agent]
     out = []
     for role, text in fn(s):
         text = text.strip()
@@ -474,7 +610,8 @@ def handoff_prompt(s, rel):
 def load_all():
     """All sessions plus a dict of per-agent error strings."""
     sessions, errors = [], {}
-    for agent, fn in (("claude", load_claude), ("opencode", load_opencode), ("copilot", load_copilot)):
+    for agent, fn in (("claude", load_claude), ("opencode", load_opencode), ("copilot", load_copilot),
+                      ("codex", load_codex)):
         try:
             sessions += fn()
         except Exception as e:           # one broken store must not hide the others

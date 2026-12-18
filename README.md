@@ -9,20 +9,20 @@ A terminal UI for running several AI coding agents side by side on Linux.
  2 ● opencode: new in ~/a… │    claude --resume …)         │    opencode)
                            │                               │
   Sessions   Files      gt │                               │
- All C27 O43 P2 U0         │                               │
+ All C27 O43 P2 U0 X5      │                               │
 ★ C Fix login bug       ▣1 │                               │
 ★ C Database migration  3d │                               │
   O Refactor the parser 14h│                               │
   …                        │                               │
  ~/git/webapp              │                               │
  Claude Code · 2026-12-18… │                               │
- :h help  / search  O new  │                               │
+ :h help  / search  a new  │                               │
  AgentDeck  Tab next window | M-0 sessions | M-1..4 window | M-s split 1-4 | M-z zoom
 ```
 
 - **Left panel** – vim keys throughout. A Files tab (`gt`) browses folders and
-  opens files in vim. The Sessions tab is one history list for Claude Code, opencode, GitHub Copilot CLI
-  and Cursor CLI. Star a session to pin it to the top, delete it, resume it, or
+  opens files in vim. The Sessions tab is one history list for Claude Code, opencode, GitHub Copilot CLI,
+  Cursor CLI and Codex CLI. Star a session to pin it to the top, delete it, resume it, or
   start a new one. Titles too long for a row are shown in full, wrapped
   over up to three lines, under the list for the selected session.
 - **Right panel** – 1, 2 or 4 windows. Each is a real terminal running one agent.
@@ -30,7 +30,7 @@ A terminal UI for running several AI coding agents side by side on Linux.
 ## Requirements
 
 Linux, `tmux` ≥ 3.2, Python ≥ 3.8 (standard library only), and whichever agent
-CLIs you use (`claude`, `opencode`, `copilot`, `cursor-agent`).
+CLIs you use (`claude`, `opencode`, `copilot`, `cursor-agent`, `codex`).
 
 ## Run
 
@@ -68,18 +68,18 @@ Moving
 | `/text` or `?text` | search title and folder; the list shrinks to the matches |
 | `n` `N` | next / previous match |
 | `Esc` or `:noh` | clear the search |
-| `fc` `fo` `fp` `fu` `fa` | show only Claude / opencode / coPilot / cUrsor / all |
+| `fc` `fo` `fp` `fu` `fx` `fa` | show only Claude / opencode / coPilot / cUrsor / codeX / all |
 
 Sessions
 
 | Key | Action |
 | --- | --- |
 | `Enter` | resume the session in a free window (jumps to it if already open) |
-| `O` or `:new [agent] [folder]` | new session: pick the agent, then the folder (`Tab` completes) |
-| `:term [folder]` (`:sh`), or `O` then `s` | plain command line in a free window, in the given folder or the selected session's |
+| `a` or `:new [agent] [folder]` | add a new session: pick the agent, then the folder (`Tab` completes) |
+| `:term [folder]` (`:sh`), or `a` then `s` | plain command line in a free window, in the given folder or the selected session's |
 | `r` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
 | `m` | star / unstar – starred sessions stay on top |
-| `c` `o` `p` `U`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot or Cursor (`U`, because `u` is undo); nothing happens if it already is that agent – see below |
+| `c` `o` `p` `U` `x`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot, Cursor or Codex (`U`, because `u` is undo; `x`, because `c` is Claude); nothing happens if it already is that agent – see below |
 | `yy` | yank the shell command that resumes the session (tmux buffer + clipboard) |
 
 Deleting – never asks; sessions open in a window are skipped
@@ -92,7 +92,7 @@ Deleting – never asks; sessions open in a window are skipped
 | `:d 10` `:3,9d` `:.,$d` `:.,+4d` | ex delete with count or range |
 | `:g/text/d` | delete every shown session whose title or folder contains text |
 | `Space` | tick single rows; `d` then deletes the ticked ones |
-| `u` | undo the last delete (Claude Code, Copilot, Cursor – not opencode) |
+| `u` | undo the last delete (Claude Code, Copilot, Cursor, Codex – not opencode) |
 
 Windows and leaving
 
@@ -118,7 +118,7 @@ Files tab
 | `:fav [path]` | favourite the folder shown (or any path) |
 | `~`, `gh` | home folder, show or hide dot files |
 | `/text` | filter the folder |
-| `o` | new agent session in this folder |
+| `a` | new agent session in this folder |
 | `:e path` | open any file in vim (relative to the folder shown, or to the session's folder) |
 
 The file browser is read-only: it never deletes or renames files. A file that is
@@ -140,7 +140,8 @@ The mouse works too: click a window to focus it, click or scroll the list,
 double-click to open. Hold `Shift` to select text with the terminal.
 
 Where it differs from vim, on purpose: `/` filters the list instead of jumping,
-`r` renames, `c` `o` `p` `U` hand the session to another agent (so a new session is `O`), `m` takes no mark letter,
+`r` renames, `c` `o` `p` `U` `x` hand the session to another agent, `a` adds a new session (not `o` or `O`:
+they are too easy to mix up with `o` for opencode), `m` takes no mark letter,
 `f` takes an agent letter, and plain `Tab` changes window (`Ctrl-W w` also works
 in the left panel).
 
@@ -165,10 +166,13 @@ in the left panel).
   kept as one line each without their output; histories over 200 000 characters
   keep the beginning and the end. The original session is left as it is, and the
   new one gets its name.
-- Deleting moves Claude Code, Copilot and Cursor sessions to
+- Deleting moves Claude Code, Copilot, Cursor and Codex sessions to
   `~/.local/share/agentdeck/trash/`; `u` moves the last batch back. opencode sessions are deleted from
   its database in a single transaction (any number takes a fraction of a second)
   and cannot be restored.
+- With two Codex installations (the snap package keeps its own history under
+  `~/snap/codex`), a session is resumed with the `codex` that recorded it; new
+  sessions use the first `codex` on `PATH`.
 - Files open in `vim` (`nvim` or `vi` if that is missing), in the same windows the
   agents use.
 - Renaming is AgentDeck's own label: the agent's history is not modified, so the
@@ -186,7 +190,7 @@ window: pane 0 is the curses history browser, the others are the agent windows.
 | `agentdeck/__main__.py` | launcher: creates the tmux server, options, key bindings, attaches |
 | `agentdeck/sidebar.py` | the left panel (curses) |
 | `agentdeck/tmuxctl.py` | layout strings, window slots, parking, running agents in a slot |
-| `agentdeck/sources.py` | history readers, delete, resume/new commands for the four agents |
+| `agentdeck/sources.py` | history readers, delete, resume/new commands for the five agents |
 | `agentdeck/idle.py` | placeholder shown in an empty window |
 | `agentdeck/ctl.py` | called by tmux key bindings and resize hooks |
 
@@ -198,6 +202,7 @@ Where the history comes from:
 | opencode | `~/.local/share/opencode/opencode.db` (sub-agent and archived sessions skipped) | `opencode --session ID` |
 | Copilot CLI | `~/.copilot/session-state/*/` (sessions without messages skipped) | `copilot --resume=ID` |
 | Cursor CLI | `~/.cursor/chats/<md5 of folder>/<id>/store.db` | `cursor-agent --resume ID` |
+| Codex CLI | `sessions/YYYY/MM/DD/rollout-*.jsonl` under `$CODEX_HOME`, `~/.codex` and `~/snap/codex/current` (the snap package keeps its own); sessions without a prompt and sub-agent sessions skipped | `codex resume ID` |
 
 `AGENTDECK_TAB=sidebar` (set when the deck is first started) gives Tab back to the
 agents: it then only moves from the session list into window 1, and you return
@@ -210,8 +215,8 @@ and `AGENTDECK_SIDEBAR` the left panel's width in columns (default 40).
 
 `tools/drive.sh` runs the deck inside an outer tmux so the screen can be captured
 and keys injected without a terminal. `tools/test_stores.sh` checks opencode
-delete against a copy of the database, the Cursor parser against a synthetic
-store, and the generated layout strings against tmux. `tools/test_batch.sh` compares
+delete against a copy of the database, the Cursor and Codex parsers against
+synthetic stores, and the generated layout strings against tmux. `tools/test_batch.sh` compares
 the batch delete with `opencode session delete` on two copies of the database.
 
 ## License

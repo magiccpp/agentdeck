@@ -32,7 +32,7 @@ def draw(note):
     slot = tmux("display-message", "-p", "-t", PANE, "#{@adeck_slot}") or "?"
     lines = ["Window %s is empty" % slot, "",
              "Pick a session on the left and press Enter,",
-             "or press O there to start a new one.", "",
+             "or press a there to start a new one.", "",
              "Enter here opens a shell."]
     if note:
         lines += ["", note]

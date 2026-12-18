@@ -28,6 +28,31 @@ os.environ["CURSOR_CONFIG_DIR"] = base
 from agentdeck import sources as s
 print(s.load_cursor())
 EOF
+echo "== codex synthetic store"
+python3 - $T <<'EOF'
+import json, os, sys
+home = sys.argv[1] + "/codex"; d = home + "/sessions/2026/12/19"; os.makedirs(d)
+os.environ["CODEX_HOME"] = home; os.environ["XDG_DATA_HOME"] = sys.argv[1] + "/data"
+msg = lambda role, kind, text: {"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}}
+def rollout(sid, rows, source="cli"):
+    rows = [{"type": "session_meta", "payload": {"id": sid, "timestamp": "2026-12-19T08:00:00.000Z", "cwd": "/tmp", "source": source}}] + rows
+    open("%s/rollout-2026-12-19T08-00-00-%s.jsonl" % (d, sid), "w").write("".join(json.dumps(r) + "\n" for r in rows))
+head = [msg("developer", "input_text", "<permissions instructions>"), msg("user", "input_text", "# AGENTS.md instructions for /tmp\n...")]
+rollout("aaaaaaaa-0000-7000-8000-000000000001", head + [
+    msg("user", "input_text", "Fix the parser"), {"type": "event_msg", "payload": {"type": "user_message", "message": "Fix the parser"}},
+    {"type": "response_item", "payload": {"type": "reasoning", "summary": [], "encrypted_content": "x"}},
+    {"type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\":[\"ls\"]}", "call_id": "c1"}},
+    {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "a.py\nb.py"}},
+    msg("assistant", "output_text", "Done."), {"type": "event_msg", "payload": {"type": "agent_message", "message": "Done."}}])
+rollout("aaaaaaaa-0000-7000-8000-000000000002", head)                                   # no prompt yet
+rollout("aaaaaaaa-0000-7000-8000-000000000003", head + [msg("user", "input_text", "sub task")], {"subagent": "review"})
+from agentdeck import sources as s
+a = [x for x in s.load_codex() if x.path.startswith(home)]
+print(len(a), "session (want 1):", [(x.id[-4:], x.title, x.cwd) for x in a])
+print(s.transcript(a[0]))
+print(s.command("codex", a[0].id))
+print(s.delete(a[0]), "left:", len([x for x in s.load_codex() if x.path.startswith(home)]))
+EOF
 echo "== layout strings accepted by tmux"
 python3 - <<'EOF'
 import subprocess
