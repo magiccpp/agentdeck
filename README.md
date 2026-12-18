@@ -41,6 +41,12 @@ agentdeck --kill         # stop the deck and every agent in it
 
 Running `agentdeck` again re-attaches to the deck if it is still alive.
 
+To update, run `git pull` in the checkout: the launcher runs straight from it, so
+there is nothing to reinstall. A deck that is running picks the new code up by
+itself within a few seconds (the left panel restarts in place once it is idle;
+agents keep running). Only changes to the tmux key bindings need
+`agentdeck --kill` and a fresh start.
+
 If the folder you start `agentdeck` in has a `.env` file, its `KEY=VALUE` lines
 become environment variables of the deck and of every agent, shell and editor it
 starts (API keys for opencode, for example). Comments, `export KEY=...` and quoted

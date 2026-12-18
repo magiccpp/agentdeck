@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import shutil
+import sys
 import time
 import unicodedata
 
@@ -1151,6 +1152,7 @@ class Sidebar:
         t.apply_layout("auto")
         self.poll()
         self.reload()
+        stamp = code_stamp()
         while True:
             self.draw()
             try:
@@ -1163,6 +1165,8 @@ class Sidebar:
                 continue
             if ch is not None:
                 self.on_key(ch)
+            elif self.mode == "list" and not (self.op or self.launched or self.marked or self.visual):
+                restart_if_updated(stamp)   # idle: pick up a `git pull` without restarting the deck
             typing = self.mode == "new_dir"          # tmux leaves Tab to us while a folder is typed
             if typing != self.typing:
                 self.typing = typing
@@ -1171,6 +1175,33 @@ class Sidebar:
             self.poll()
             if time.time() - self.last_load > (3 if self.launched else 15):
                 self.reload()
+
+
+def code_stamp():
+    """Changes when agentdeck's own source changes (git pull, an edited file)."""
+    d = os.path.dirname(os.path.abspath(__file__))
+    out = []
+    for name in sorted(os.listdir(d)):
+        if name.endswith(".py"):
+            st = os.stat(os.path.join(d, name))
+            out.append((name, st.st_mtime_ns, st.st_size))
+    return out
+
+
+def restart_if_updated(started_with):
+    """Re-exec the sidebar on new code, once the files are complete and compile."""
+    try:
+        now = code_stamp()
+        if now == started_with:
+            return
+        d = os.path.dirname(os.path.abspath(__file__))
+        for name, _m, _s in now:
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                compile(f.read(), name, "exec")
+    except (OSError, SyntaxError, ValueError):
+        return                              # half-written or broken: keep running the old code
+    curses.endwin()
+    os.execv(sys.executable, [sys.executable, "-m", "agentdeck.sidebar"])
 
 
 def main():
