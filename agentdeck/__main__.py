@@ -1,6 +1,7 @@
 """Launcher: create the deck's tmux server if needed, then attach to it."""
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,34 @@ from . import __version__
 from . import tmuxctl as t
 
 KEYS = " Tab next window | M-0 sessions | M-1..4 window | M-s split 1/2/4 | M-z zoom | M-q detach "
+
+
+def read_dotenv(path=".env"):
+    """KEY=VALUE lines of a .env file as a dict ({} if there is none).
+
+    Handles comments, `export KEY=...`, quotes, and \\n \\t escapes in double quotes; no $VAR expansion."""
+    out = {}
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, eq, val = line.partition("=")
+        key = key.strip()
+        if not eq or line.startswith("#") or not re.match(r"[A-Za-z_][A-Za-z0-9_]*$", key):
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            quote, val = val[0], val[1:-1]
+            if quote == '"':
+                val = re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), val)
+        else:
+            val = re.split(r"\s+#", val, 1)[0]           # trailing comment
+        out[key] = val
+    return out
 
 
 def create(cols, rows):
@@ -82,6 +111,10 @@ def main():
     if a.kill:
         t.tmux("kill-server")
         return
+    # .env of the folder agentdeck is started in: for the deck and every agent it starts.
+    # As with other dotenv loaders, a variable already set in the calling shell wins.
+    dotenv = {k: v for k, v in read_dotenv().items() if k not in os.environ}
+    os.environ.update(dotenv)
     if subprocess.run(["tmux", "-L", t.SOCK, "has-session", "-t", t.SESSION],
                       capture_output=True).returncode != 0:
         if a.size:
@@ -90,6 +123,8 @@ def main():
             cols, rows = shutil.get_terminal_size((200, 50))
             rows -= 1                                    # status line
         create(cols, rows)
+    for k, v in dotenv.items():                          # a deck that already runs: for windows opened from now on
+        t.tmux("set-environment", "-g", k, v)
     if a.no_attach:
         return
     os.environ.pop("TMUX", None)                         # allow running inside another tmux

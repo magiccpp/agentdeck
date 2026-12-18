@@ -41,6 +41,13 @@ agentdeck --kill         # stop the deck and every agent in it
 
 Running `agentdeck` again re-attaches to the deck if it is still alive.
 
+If the folder you start `agentdeck` in has a `.env` file, its `KEY=VALUE` lines
+become environment variables of the deck and of every agent, shell and editor it
+starts (API keys for opencode, for example). Comments, `export KEY=...` and quoted
+values are understood; `$VAR` is not expanded. A variable already set in your shell
+wins over the file. Re-attaching from a folder with a `.env` applies it to windows
+opened from then on; programs that already run keep their environment.
+
 ## Keys
 
 The left panel follows vim. Counts work everywhere they do in vim (`5j`, `3dd`,
