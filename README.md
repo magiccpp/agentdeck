@@ -63,6 +63,7 @@ Sessions
 | --- | --- |
 | `Enter` | resume the session in a free window (jumps to it if already open) |
 | `o` or `:new [agent] [folder]` | new session: pick the agent, then the folder (`Tab` completes) |
+| `:term [folder]` (`:sh`), or `o` then `s` | plain command line in a free window, in the given folder or the selected session's |
 | `r` or `cc` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
 | `m` | star / unstar – starred sessions stay on top |
 | `yy` | yank the shell command that resumes the session (tmux buffer + clipboard) |
@@ -113,7 +114,7 @@ Anywhere (handled by tmux, so they work while an agent or vim has focus):
 
 | Key | Action |
 | --- | --- |
-| `Tab` | next terminal: left panel → window 1 → 2 … → left panel |
+| `Tab` | next terminal: left panel → window 1 → 2 … → left panel (a shell or vim keeps `Tab` for itself; leave with `Alt-0..4`) |
 | `Alt-i` | send a real Tab to the program in the window |
 | `Alt-0` | focus the left panel |
 | `Alt-1` … `Alt-4` | focus a window |

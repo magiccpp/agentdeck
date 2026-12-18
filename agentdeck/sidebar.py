@@ -34,6 +34,7 @@ HELP = [
     "^W w  2^W w  ^W c  ^W o    windows",
     ":only  :vs  :layout 4  :close 2",
     ":new claude ~/dir          new session",
+    ":term [dir]  or  o s       command line",
     ":q  ZZ     detach    :qa!  stop all",
     "gt         Sessions <-> Files tab",
     "gf         browse the session's folder",
@@ -256,6 +257,9 @@ class Sidebar:
         cwd = os.path.abspath(os.path.expanduser(cwd.strip() or "~"))
         if not os.path.isdir(cwd):
             return self.note("no such folder: %s" % short_path(cwd), 6)
+        if agent == "shell":                # a plain command line, not an agent
+            sh = os.environ.get("SHELL") or "/bin/bash"
+            return self.launch([sh], cwd, "shell:%d" % (time.time() * 1000), "shell: " + short_path(cwd))
         argv = src.command(agent)
         if not argv:
             return self.note("%s is not installed here" % src.AGENTS[agent]["name"])
@@ -641,9 +645,12 @@ class Sidebar:
             t.apply_layout(2)
         elif cmd == "layout" and arg in ("1", "2", "4"):
             t.apply_layout(int(arg))
+        elif is_cmd("te", "terminal") or is_cmd("sh", "shell"):
+            self.start_new("shell", os.path.join(self.base_dir(), os.path.expanduser(arg)))
         elif cmd == "new":
             parts = arg.split(None, 1)
-            agent = next((a for a in src.ORDER if parts and (a == parts[0] or a.startswith(parts[0]))), None)
+            agent = next((a for a in src.ORDER + ["shell"]
+                          if parts and (a == parts[0] or a.startswith(parts[0]))), None)
             if not parts:
                 self.mode = "new_agent"
             elif not agent:
@@ -786,7 +793,7 @@ class Sidebar:
         line, attr = "", bold
         if self.mode == "new_agent":
             line = "New: " + " ".join("%s=%s" % (src.AGENTS[a]["tag"].lower(), a) for a in src.ORDER
-                                      if src.find_bin(a)) + " Esc"
+                                      if src.find_bin(a)) + " s=shell Esc"
         elif self.mode == "new_dir":
             line = "Folder: " + self.text[-(w - 11):] + "_"
         elif self.mode == "cmd":
@@ -841,7 +848,9 @@ class Sidebar:
             self.mode = "list"
             pick = next((a for a in src.ORDER if isinstance(ch, str)
                          and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
-            if pick and src.find_bin(pick):
+            if ch in ("s", "S"):
+                pick = "shell"
+            if pick == "shell" or pick and src.find_bin(pick):
                 s = self.current()
                 self.new_agent, self.mode = pick, "new_dir"
                 self.text = short_path(self.base_dir())

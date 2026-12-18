@@ -56,6 +56,8 @@ def create(cols, rows):
         steal = "#{&&:#{!=:#{@adeck_role},},#{!=:#{@adeck_typing},1}}"
     else:
         steal = "#{!=:#{@adeck_typing},1}"
+    # A shell and vim need Tab themselves (completion, indenting): leave them with Alt-0..4.
+    steal = "#{&&:%s,#{!=:#{m/r:^(shell|edit):,#{@adeck_key}},1}}" % steal
     if os.environ.get("AGENTDECK_TAB") != "off":
         t.tmux("bind-key", "-n", "Tab", "if-shell", "-F", steal,
                "run-shell -b '%s'" % ctl("next"), "send-keys Tab")
