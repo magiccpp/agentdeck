@@ -1,0 +1,204 @@
+"""tmux plumbing: the deck is one tmux window on a private server.
+
+Pane 0 is the sidebar (history browser). The agent windows are panes tagged
+with the pane option @adeck_slot (1-4). A slot whose agent is still running
+when the layout shrinks is parked in a hidden tmux window, not killed.
+"""
+import fcntl
+import os
+import shlex
+import subprocess
+import sys
+from collections import namedtuple
+
+SOCK = os.environ.get("AGENTDECK_SOCKET") or "agentdeck"
+SESSION = "deck"
+PKG_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SIDEBAR_WIDTH = int(os.environ.get("AGENTDECK_SIDEBAR", "40"))
+LAYOUTS = (1, 2, 4)
+
+Pane = namedtuple("Pane", "id window role slot key label active index main_window layout cwd")
+
+
+def tmux(*args):
+    """Run a tmux command on the deck's server; returns stdout ('' on failure)."""
+    r = subprocess.run(["tmux", "-L", SOCK] + list(args), capture_output=True, text=True)
+    return r.stdout.rstrip("\n") if r.returncode == 0 else ""
+
+
+def pycmd(module, *args):
+    """Shell command that runs one of agentdeck's modules against this server."""
+    return "env PYTHONPATH=%s AGENTDECK_SOCKET=%s %s -m %s %s" % (
+        shlex.quote(PKG_PARENT), shlex.quote(SOCK), shlex.quote(sys.executable), module,
+        " ".join(shlex.quote(str(a)) for a in args))
+
+
+def idle_cmd():
+    return pycmd("agentdeck.idle")
+
+
+_FMT = "\t".join("#{%s}" % f for f in (
+    "pane_id", "window_id", "@adeck_role", "@adeck_slot", "@adeck_key", "@adeck_label",
+    "pane_active", "pane_index", "@adeck_layout", "@adeck_cwd"))
+
+
+def panes():
+    """Every pane of the deck (visible and parked)."""
+    rows = [l.split("\t") for l in tmux("list-panes", "-s", "-t", SESSION, "-F", _FMT).split("\n") if l]
+    main = next((r[1] for r in rows if r[2] == "sidebar"), "")
+    out = []
+    for r in rows:
+        if len(r) < 10:
+            continue
+        out.append(Pane(r[0], r[1], r[2], int(r[3]) if r[3].isdigit() else 0, r[4], r[5],
+                        r[6] == "1", int(r[7] or 0), main, int(r[8]) if r[8].isdigit() else 2, r[9]))
+    return out
+
+
+def slots(ps=None):
+    """{slot number: Pane}"""
+    return {p.slot: p for p in (ps if ps is not None else panes()) if p.slot}
+
+
+def sidebar(ps=None):
+    return next((p for p in (ps if ps is not None else panes()) if p.role == "sidebar"), None)
+
+
+# ---------------------------------------------------------------- layout
+
+def _csum(s):
+    c = 0
+    for ch in s:
+        c = ((c >> 1) + ((c & 1) << 15) + ord(ch)) & 0xFFFF
+    return c
+
+
+def _stacked(width):
+    """Two windows go side by side only when each gets a usable width."""
+    return width < 150
+
+
+def slot_order(n):
+    """Slot numbers in tmux pane order for a layout of n windows (4 = two columns)."""
+    return {1: [1], 2: [1, 2], 4: [1, 3, 2, 4]}[n]
+
+
+def layout_string(W, H, n, side=SIDEBAR_WIDTH):
+    """tmux custom layout: sidebar on the left, n agent windows on the right."""
+    side = max(12, min(side, W // 3))
+    x0, R = side + 1, W - side - 1
+    leaf = lambda w, h, x, y: "%dx%d,%d,%d,0" % (w, h, x, y)
+    col = lambda w, x: "%dx%d,%d,0[%s,%s]" % (
+        w, H, x, leaf(w, (H - 1) // 2, x, 0), leaf(w, H - 1 - (H - 1) // 2, x, (H - 1) // 2 + 1))
+    if n == 1:
+        right = leaf(R, H, x0, 0)
+    elif n == 2 and _stacked(R):
+        right = col(R, x0)
+    else:
+        w1 = (R - 1) // 2
+        w2 = R - 1 - w1
+        if n == 2:
+            right = "%s,%s" % (leaf(w1, H, x0, 0), leaf(w2, H, x0 + w1 + 1, 0))
+        else:
+            right = "%s,%s" % (col(w1, x0), col(w2, x0 + w1 + 1))
+    body = "%dx%d,0,0{%s,%s}" % (W, H, leaf(side, H, 0, 0), right)
+    return "%04x,%s" % (_csum(body), body)
+
+
+def apply_layout(n=None):
+    """Make the deck show n agent windows (default: keep the current count)."""
+    lock = open("/tmp/agentdeck-%s-%d.lock" % (SOCK, os.getuid()), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        ps = panes()
+        sb = sidebar(ps)
+        if not sb:
+            return
+        if n not in LAYOUTS:
+            n = sb.layout if sb.layout in LAYOUTS else 2
+        tmux("set-option", "-g", "@adeck_layout", str(n))
+        sl = slots(ps)
+        active = next((p.id for p in ps if p.active and p.window == sb.window), sb.id)
+
+        for k, p in list(sl.items()):
+            if k <= n:
+                continue
+            if not p.key:                        # empty window: just drop it
+                tmux("kill-pane", "-t", p.id)
+                del sl[k]
+            elif p.window == sb.window:          # still working: park it out of sight
+                tmux("break-pane", "-d", "-s", p.id)
+
+        size = tmux("display-message", "-p", "-t", sb.window, "#{window_width} #{window_height}").split()
+        if len(size) != 2:
+            return
+        W, H = int(size[0]), int(size[1])
+        want = slot_order(n)
+        shown = [p.slot for p in sorted(ps, key=lambda p: p.index)
+                 if p.window == sb.window and p.slot and p.slot <= n and p.slot in sl]
+        if shown != want:
+            for k in shown:
+                tmux("break-pane", "-d", "-s", sl[k].id)
+            prev = sb.id
+            for k in want:
+                if k in sl:
+                    tmux("join-pane", "-d", "-h", "-s", sl[k].id, "-t", prev)
+                    prev = sl[k].id
+                else:
+                    new = tmux("split-window", "-d", "-h", "-t", prev, "-P", "-F", "#{pane_id}", idle_cmd())
+                    if not new:
+                        continue
+                    tmux("set-option", "-p", "-t", new, "@adeck_slot", str(k))
+                    prev = new
+        tmux("select-layout", "-t", sb.window, layout_string(W, H, n))
+        tmux("select-pane", "-t", active if tmux("display-message", "-p", "-t", active, "#{window_id}")
+             == sb.window else sb.id)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+# ---------------------------------------------------------------- slots
+
+def run_in_slot(pane_id, argv, cwd, key, label):
+    """Replace whatever runs in a slot with an agent; it falls back to idle on exit."""
+    exe_dir = os.path.dirname(argv[0])
+    cmd = "PATH=%s:\"$PATH\" %s; exec %s" % (
+        shlex.quote(exe_dir), " ".join(shlex.quote(a) for a in argv), idle_cmd() + ' "$?"')
+    tmux("respawn-pane", "-k", "-t", pane_id, "-c", cwd, cmd)
+    for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", cwd)):
+        tmux("set-option", "-p", "-t", pane_id, opt, val)
+    tmux("select-pane", "-t", pane_id)
+
+
+def close_slot(pane_id):
+    tmux("respawn-pane", "-k", "-t", pane_id, idle_cmd())
+
+
+def focus_next():
+    """Tab: sidebar -> window 1 -> 2 ... -> sidebar (visible windows only)."""
+    ps = panes()
+    sb = sidebar(ps)
+    if not sb:
+        return
+    ring = [sb] + [p for _k, p in sorted(slots(ps).items()) if p.window == sb.window]
+    cur = next((i for i, p in enumerate(ring) if p.active), -1)
+    tmux("select-pane", "-t", ring[(cur + 1) % len(ring)].id)
+
+
+def focus(slot):
+    """Focus the sidebar (0) or an agent window, un-parking it if needed."""
+    ps = panes()
+    if slot == 0:
+        sb = sidebar(ps)
+        if sb:
+            tmux("select-pane", "-t", sb.id)
+        return
+    sb = sidebar(ps)
+    n = sb.layout if sb else 2
+    if slot > n or slot not in slots(ps):
+        apply_layout(2 if slot <= 2 else 4)
+        ps = panes()
+    p = slots(ps).get(slot)
+    if p:
+        tmux("select-pane", "-t", p.id)

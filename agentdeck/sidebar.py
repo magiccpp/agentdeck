@@ -1,0 +1,1104 @@
+"""The left panel: browse, star, delete, resume and start agent sessions."""
+import curses
+import json
+import os
+import re
+import shlex
+import shutil
+import time
+import unicodedata
+
+from . import sources as src
+from . import tmuxctl as t
+
+os.environ.setdefault("ESCDELAY", "25")
+
+HELP = [
+    "j k  ^F ^B ^D ^U  H M L    move",
+    "gg  G  5G  :5              go to row",
+    "Enter      resume session",
+    "o          new session",
+    "dd  3dd  dj  dG  dgg       delete",
+    "V … d      visual select, delete",
+    "ggVG d  or  :%d            delete all shown",
+    ":d 10  :3,9d  :g/text/d    delete (ex)",
+    "u          undo delete (not opencode)",
+    "r  cc      rename",
+    "m          star (keep on top)",
+    "/ ?  n N   search, next, previous",
+    "Esc  :noh  clear search",
+    "fc fo fp fu fa   filter by agent",
+    "Space      select single rows",
+    "yy         yank resume command",
+    "^L  :e     reload history",
+    "^W w  2^W w  ^W c  ^W o    windows",
+    ":only  :vs  :layout 4  :close 2",
+    ":new claude ~/dir          new session",
+    ":q  ZZ     detach    :qa!  stop all",
+    "gt         Sessions <-> Files tab",
+    "gf         browse the session's folder",
+    "Files: Enter/l open in vim, h/- up,",
+    "  ~ home, gh dot files, o new session,",
+    "  m favourite (stays on top)  :fav",
+    ":e file  :Ex dir  :cd dir",
+    "",
+    "Anywhere: Tab next window, Alt-0..4,",
+    "Alt-s layout, Alt-z zoom, Alt-i real Tab",
+]
+
+def width(s):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else (0 if unicodedata.combining(c) else 1)
+               for c in s)
+
+
+def clip(s, w):
+    """Truncate to w terminal cells, with an ellipsis."""
+    if w <= 0:
+        return ""
+    if width(s) <= w:
+        return s
+    out, used = [], 0
+    for c in s:
+        cw = width(c)
+        if used + cw > w - 1:
+            break
+        out.append(c)
+        used += cw
+    return "".join(out) + "…"
+
+
+def age(ts):
+    d = max(0, time.time() - ts)
+    for unit, sec in (("y", 31536000), ("mo", 2592000), ("d", 86400), ("h", 3600), ("m", 60)):
+        if d >= sec:
+            return "%d%s" % (d // sec, unit)
+    return "now"
+
+
+def short_path(p):
+    return "~" + p[len(src.HOME):] if p == src.HOME or p.startswith(src.HOME + "/") else p
+
+
+class Sidebar:
+    def __init__(self, scr):
+        self.scr = scr
+        self.state_file = os.environ.get("AGENTDECK_STATE") or os.path.join(src.config_dir(), "state.json")
+        try:
+            self.state = json.load(open(self.state_file))
+        except Exception:
+            self.state = {}
+        self.starred = set(self.state.get("starred", []))
+        self.marked = set()                 # keys selected with Space / a
+        self.titles = self.state.get("titles", {})      # our own names, by session key
+        self.sessions, self.errors = [], {}
+        self.view = []
+        self.sel = self.top = 0
+        self.agent_filter = None            # None = all agents
+        self.query = ""
+        self.mode = "list"                  # list search cmd rename new_agent new_dir pick close help
+        self.msg = ""
+        self.msg_until = 0
+        self.pending = None                 # what to launch once a window is picked
+        self.new_agent = None
+        self.text = ""
+        self.panes = []
+        self.last_load = 0
+        self.typing = False
+        self.tab = "sessions"               # or "files"
+        self.fdir = src.HOME                # folder shown in the Files tab
+        self.files = []                     # (label, is_dir, full path, is a favourite row)
+        self.favs = set(self.state.get("fav_paths", []))    # starred files and folders
+        self.fsel = self.ftop = 0
+        self.fhidden = False
+        self.fquery = ""
+        self.count = ""                     # digits typed before a command, as in vim
+        self.op = ""                        # pending operator / prefix: d g c y Z f ^W
+        self.opcount = None
+        self.visual = None                  # key of the row where V was pressed
+        self.undo = []                      # batches of trashed sessions, newest last
+        self.launched = {}                  # placeholder key -> (agent, cwd, time) of new sessions
+
+    # ------------------------------------------------------------ state
+
+    def save(self):
+        self.state["starred"] = sorted(self.starred)
+        self.state["titles"] = self.titles
+        self.state["fav_paths"] = sorted(self.favs)
+        try:
+            json.dump(self.state, open(self.state_file, "w"), indent=1)
+        except OSError:
+            pass
+
+    def note(self, text, secs=4):
+        self.msg, self.msg_until = text, time.time() + secs
+
+    def reload(self):
+        self.sessions, self.errors = src.load_all()
+        for s in self.sessions:
+            if s.key in self.titles:
+                s.title = self.titles[s.key]
+        self.last_load = time.time()
+        self.adopt_new()
+        self.refilter()
+
+    def refilter(self):
+        keep = self.current().key if self.current() else None
+        q = self.query.lower()
+        v = [s for s in self.sessions
+             if (not self.agent_filter or s.agent == self.agent_filter)
+             and (not q or q in s.title.lower() or q in s.cwd.lower())]
+        v.sort(key=lambda s: (s.key not in self.starred, -s.updated))
+        self.view = v
+        self.marked &= {s.key for s in v}   # a selection never covers rows that are not shown
+        self.sel = next((i for i, s in enumerate(v) if s.key == keep), min(self.sel, max(0, len(v) - 1)))
+
+    def current(self):
+        return self.view[self.sel] if 0 <= self.sel < len(self.view) else None
+
+    def poll(self):
+        self.panes = t.panes()
+        sb = t.sidebar(self.panes)
+        if sb and self.state.get("layout") != sb.layout:
+            self.state["layout"] = sb.layout
+            self.save()
+        want = t.slot_order(sb.layout) if sb else []
+        if sb and sorted(want) != sorted(k for k, p in t.slots(self.panes).items()
+                                          if k in want and p.window == sb.window):
+            t.apply_layout()                # a window vanished: put it back
+            self.panes = t.panes()
+
+    def adopt_new(self):
+        """Tie a window started with `n` to its history entry once the agent has written one."""
+        taken = {p.key for p in self.panes}
+        for p in self.panes:
+            if not p.key.startswith("new:") or p.key not in self.launched:
+                continue
+            agent, cwd, since = self.launched[p.key]
+            cand = [s for s in self.sessions if s.agent == agent and s.key not in taken
+                    and s.created >= since - 2 and (not s.cwd or s.cwd == cwd)]
+            if cand:
+                s = min(cand, key=lambda s: s.created)
+                t.tmux("set-option", "-p", "-t", p.id, "@adeck_key", s.key)
+                taken.add(s.key)
+                del self.launched[p.key]
+
+    # ------------------------------------------------------------ actions
+
+    def layout(self):
+        sb = t.sidebar(self.panes)
+        return sb.layout if sb else 2
+
+    def free_slot(self):
+        sb = t.sidebar(self.panes)
+        sl = t.slots(self.panes)
+        for k in sorted(sl):
+            if k <= self.layout() and not sl[k].key and sb and sl[k].window == sb.window:
+                return sl[k]
+        return None
+
+    def launch(self, argv, cwd, key, label, slot=None):
+        """Run argv in a free window, growing the layout or asking which one to replace."""
+        if slot is None:
+            target = self.free_slot()
+            while not target and self.layout() < 4:
+                t.apply_layout(2 if self.layout() == 1 else 4)
+                self.panes = t.panes()
+                target = self.free_slot()
+            if not target:
+                self.pending = (argv, cwd, key, label)
+                self.mode = "pick"
+                return
+        else:
+            target = t.slots(self.panes).get(slot)
+            if not target:
+                return
+        t.run_in_slot(target.id, argv, cwd, key, label)
+        self.panes = t.panes()
+
+    def open_session(self, s):
+        for p in self.panes:
+            if p.key == s.key:              # already running: just go there
+                t.focus(p.slot)
+                return
+        argv = src.command(s.agent, s.id)
+        if not argv:
+            return self.note("%s is not installed here" % src.AGENTS[s.agent]["name"])
+        cwd = s.cwd or src.HOME
+        if not os.path.isdir(cwd):
+            return self.note("folder is gone: %s" % short_path(cwd), 6)
+        self.launch(argv, cwd, s.key, "%s: %s" % (s.agent, clip(s.title, 60)))
+
+    def start_new(self, agent, cwd):
+        cwd = os.path.abspath(os.path.expanduser(cwd.strip() or "~"))
+        if not os.path.isdir(cwd):
+            return self.note("no such folder: %s" % short_path(cwd), 6)
+        argv = src.command(agent)
+        if not argv:
+            return self.note("%s is not installed here" % src.AGENTS[agent]["name"])
+        key = "new:%s:%d" % (agent, time.time() * 1000)
+        self.launched[key] = (agent, cwd, time.time())
+        self.launch(argv, cwd, key, "%s: new in %s" % (agent, short_path(cwd)))
+
+    def toggle_star(self):
+        s = self.current()
+        if s:
+            self.starred.symmetric_difference_update({s.key})
+            self.save()
+            self.refilter()
+
+    def rename_current(self, name):
+        """Give the session our own name; an empty name restores the agent's title."""
+        s = self.current()
+        name = " ".join(name.split())
+        if name:
+            self.titles[s.key] = name
+        else:
+            self.titles.pop(s.key, None)
+        self.save()
+        for p in self.panes:                         # keep the window's border title in step
+            if p.key == s.key and name:
+                t.tmux("set-option", "-p", "-t", p.id, "@adeck_label", "%s: %s" % (s.agent, clip(name, 60)))
+        self.reload()
+        self.sel = next((i for i, v in enumerate(self.view) if v.key == s.key), self.sel)
+
+    def vis_range(self):
+        """(first, last) row of the visual selection, or None."""
+        if self.visual is None:
+            return None
+        a = next((i for i, s in enumerate(self.view) if s.key == self.visual), None)
+        if a is None:
+            self.visual = None
+            return None
+        return min(a, self.sel), max(a, self.sel)
+
+    # The cursor of whichever tab is showing, so motions are written once.
+    @property
+    def files_tab(self):
+        return self.tab == "files"
+
+    @property
+    def nrows(self):
+        return len(self.files) if self.files_tab else len(self.view)
+
+    @property
+    def pos(self):
+        return self.fsel if self.files_tab else self.sel
+
+    @pos.setter
+    def pos(self, i):
+        if self.files_tab:
+            self.fsel = i
+        else:
+            self.sel = i
+
+    @property
+    def first(self):
+        return self.ftop if self.files_tab else self.top
+
+    @property
+    def active_query(self):
+        return self.fquery if self.files_tab else self.query
+
+    def move(self, i):
+        self.pos = max(0, min(self.nrows - 1, i))
+
+    # ------------------------------------------------------------ files
+
+    def load_files(self, keep=None):
+        try:
+            names = os.listdir(self.fdir)
+        except OSError as e:
+            names = []
+            self.note("%s" % (e.strerror or e), 6)
+        q = self.fquery.lower()
+        rows = [(nm, os.path.isdir(os.path.join(self.fdir, nm)), os.path.join(self.fdir, nm), False)
+                for nm in names
+                if (self.fhidden or not nm.startswith(".")) and (not q or q in nm.lower())]
+        rows.sort(key=lambda r: (not r[1], r[0].lower()))          # folders first
+        parent = os.path.dirname(self.fdir)
+        up = [("..", True, parent, False)] if parent != self.fdir else []   # none at /
+        # favourites stay on top in every folder, like starred sessions
+        favs = [(short_path(p), os.path.isdir(p), p, True) for p in sorted(self.favs, key=str.lower)
+                if not q or q in p.lower()]
+        fresh = not self.files
+        if keep is None and self.files and self.fsel < len(self.files):
+            keep = self.files[self.fsel][2]
+        self.files = favs + up + rows
+        # a newly entered folder starts on its first entry, below the favourites and ".."
+        start = (len(favs) + len(up) if rows else len(favs)) if fresh \
+            else min(self.fsel, max(0, len(self.files) - 1))
+        self.fsel = next((i for i, r in enumerate(self.files)
+                          if r[2] == keep or (r[0] == keep and not r[3])), start)
+
+    def toggle_fav(self, path):
+        path = os.path.abspath(os.path.expanduser(path))
+        self.favs.symmetric_difference_update({path})
+        self.save()
+        self.note(("★ " if path in self.favs else "removed ") + short_path(path), 3)
+        if self.files_tab:
+            self.load_files(keep=path)
+
+    def chdir(self, path, keep=None):
+        """Show a folder in the Files tab."""
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isdir(path):
+            return self.note("not a folder: %s" % short_path(path), 6)
+        if path != self.fdir:
+            self.fquery, self.files, self.fsel, self.ftop = "", [], 0, 0
+        self.fdir, self.tab = path, "files"
+        self.load_files(keep)
+
+    def base_dir(self):
+        """Folder that relative paths in :e and :Ex start from."""
+        if self.files_tab:
+            return self.fdir
+        cur = self.current()
+        return cur.cwd if cur and cur.cwd and os.path.isdir(cur.cwd) else src.HOME
+
+    def edit_file(self, path):
+        """Open a file in vim in an agent window (or jump to the window that has it)."""
+        path = os.path.abspath(os.path.join(self.base_dir(), os.path.expanduser(path)))
+        if os.path.isdir(path):
+            return self.chdir(path)
+        key = "edit:" + path
+        for p in self.panes:
+            if p.key == key:
+                return t.focus(p.slot)
+        editor = next((shutil.which(e) for e in ("vim", "nvim", "vi") if shutil.which(e)), None)
+        if not editor:
+            return self.note("vim is not installed", 6)
+        self.launch([editor, path], os.path.dirname(path), key, "vim: " + os.path.basename(path))
+
+    def on_files_key(self, ch):
+        """Files tab, netrw style: Enter/l open, h/- up, ~ home, gh hidden files."""
+        cur = self.files[self.fsel] if self.files and self.fsel < len(self.files) else None
+        if ch in ("\n", "\r", "l", curses.KEY_ENTER, curses.KEY_RIGHT):
+            if cur:
+                if cur[0] == ".." and not cur[3]:
+                    self.chdir(cur[2], keep=os.path.basename(self.fdir))
+                else:
+                    self.chdir(cur[2]) if cur[1] else self.edit_file(cur[2])
+        elif ch in ("h", "-", curses.KEY_LEFT, curses.KEY_BACKSPACE, "\x7f", "\b"):
+            self.chdir(os.path.dirname(self.fdir), keep=os.path.basename(self.fdir))
+        elif ch == "~":
+            self.chdir(src.HOME)
+        elif ch == "m" and cur and cur[0] == ".." and not cur[3]:
+            self.note("use :fav to star a folder from inside it", 4)
+        elif ch == "m" and cur:                              # star, like a session
+            self.toggle_fav(cur[2])
+        elif ch in ("o", "O"):                               # new agent session in this folder
+            self.mode = "new_agent"
+        elif ch in ("/", "?"):
+            self.mode = "search"
+        elif ch == ":":
+            self.mode, self.text = "cmd", ""
+        elif ch == "\x1b" and self.fquery:
+            self.fquery = ""
+            self.load_files()
+        elif ch == "\x0c":
+            self.load_files()
+        elif ch in ("g", "Z", "\x17"):
+            self.op = ch
+        elif ch in ("d", "x", "r", "c"):
+            self.note("the file browser is read-only", 3)
+        elif ch == curses.KEY_F1:
+            self.mode = "help"
+        elif ch == "q":
+            self.note("Type  :q  to detach,  :qa!  to stop all", 6)
+
+    def draw_files(self, y, rows, w):
+        bold = curses.A_BOLD
+        self.fsel = max(0, min(self.fsel, len(self.files) - 1))
+        self.ftop = max(min(self.ftop, self.fsel), self.fsel - rows + 1, 0)
+        open_in = {p.key: p.slot for p in self.panes if p.key.startswith("edit:")}
+        if not any(r[0] != ".." or r[3] for r in self.files):
+            self.put(y + len(self.files) + 1, 2, "no match" if self.fquery else "empty folder", curses.A_DIM)
+        for i in range(rows):
+            idx = self.ftop + i
+            if idx >= len(self.files):
+                break
+            name, is_dir, full, fav = self.files[idx]
+            selected = idx == self.fsel
+            base = curses.A_REVERSE if selected else 0
+            slot = open_in.get("edit:" + full)
+            right = "▣%d" % slot if slot else ""
+            gone = fav and not os.path.exists(full)
+            self.put(y + i, 0, " " * (w - 1), base)
+            if full in self.favs:
+                self.put(y + i, 0, "★", base | (0 if selected else self.color["star"]))
+            self.put(y + i, 2, clip(name + ("/" if is_dir else ""), w - 4 - len(right)),
+                     base | (0 if selected else curses.A_DIM if gone
+                             else self.color["cursor"] | bold if is_dir else 0))
+            if right:
+                self.put(y + i, w - 1 - len(right), right, base | (0 if selected else self.color["open"]))
+
+    def delete_list(self, targets):
+        """Delete sessions; ones open in a window are skipped. File-backed ones can be undone."""
+        open_keys = {p.key for p in self.panes if p.key}
+        done = failed = skipped = 0
+        last_err = ""
+        batch = []
+        todo = [s for s in targets if s.key not in open_keys]
+        skipped = len(targets) - len(todo)
+        if len(todo) > 20:
+            self.note("Deleting %d…" % len(todo), 60)
+            self.draw()
+        # opencode sessions go in a single database transaction; the rest are file moves
+        oc_done, oc_err = src.delete_opencode_batch([s.id for s in todo if s.agent == "opencode"])
+        for s in todo:
+            moves = []
+            if s.agent == "opencode":
+                ok, msg = s.id in oc_done, oc_err or "delete failed"
+            else:
+                ok, msg = src.delete(s, moves)
+            if ok:
+                done += 1
+                if moves:
+                    batch.append((moves, s.key, s.key in self.starred, self.titles.get(s.key)))
+                self.starred.discard(s.key)
+                self.titles.pop(s.key, None)
+            else:
+                failed, last_err = failed + 1, msg
+        if batch:
+            self.undo.append(batch)
+        self.save()
+        self.marked.clear()
+        self.visual = None
+        text = "%d fewer session%s" % (done, "" if done == 1 else "s")
+        if skipped:
+            text += ", %d open skipped" % skipped
+        if failed:
+            text += ", %d failed: %s" % (failed, last_err)
+        self.note(text, 8)
+        self.reload()
+
+    def delete_selection(self):
+        vr = self.vis_range()
+        rows = self.view[vr[0]:vr[1] + 1] if vr else [s for s in self.view if s.key in self.marked]
+        if vr:
+            self.sel = vr[0]
+        self.delete_list(rows)
+
+    def undo_delete(self):
+        if not self.undo:
+            return self.note("Already at oldest change")
+        back = 0
+        for moves, key, star, title in self.undo.pop():
+            try:
+                for orig, dst in moves:
+                    shutil.move(dst, orig)
+            except OSError:
+                continue
+            back += 1
+            if star:
+                self.starred.add(key)
+            if title:
+                self.titles[key] = title
+        self.save()
+        self.reload()
+        self.note("%d more session%s" % (back, "" if back == 1 else "s"))
+
+    def yank(self):
+        s = self.current()
+        argv = src.command(s.agent, s.id) or [src.AGENTS[s.agent]["bins"][0], "--resume", s.id]
+        t.tmux("set-buffer", "-w", "--", "cd %s && %s" % (
+            shlex.quote(s.cwd or src.HOME), " ".join(shlex.quote(a) for a in argv)))
+        self.note("resume command yanked")
+
+    def set_filter(self, agent):
+        self.agent_filter = agent
+        self.refilter()
+
+    def addr(self, a):
+        """One ex address: 5  .  $  '<  '>  with optional +N / -N."""
+        m = re.match(r"(\d+|\.|\$|'<|'>)?((?:[+-]\d*)*)$", a.strip())
+        if not m or not a.strip():
+            raise ValueError(a)
+        base, offs = m.groups()
+        vr = self.vis_range() or (self.sel, self.sel)
+        if base in (None, "."):
+            i = self.sel
+        elif base == "$":
+            i = len(self.view) - 1
+        elif base == "'<":
+            i = vr[0]
+        elif base == "'>":
+            i = vr[1]
+        else:
+            i = int(base) - 1
+        for sign, num in re.findall(r"([+-])(\d*)", offs):
+            i += (1 if sign == "+" else -1) * int(num or 1)
+        return i
+
+    def run_command(self, text):
+        """Ex commands: [range]d [count], g/text/d, N, q, qa, e, noh, new, only, vs, layout, close, h."""
+        text = text.strip()
+        n = len(self.view)
+        bad = lambda: self.note("E492: Not an editor command: " + text, 6)
+        one = r"(?:\d+|\.|\$|'<|'>)?(?:[+-]\d*)*"
+        m = re.match(r"(%%|%s(?:,%s)?)\s*(.*)$" % (one, one), text)
+        rng, rest = m.group(1), m.group(2)
+        try:
+            if rng == "%":
+                lo, hi = 0, n - 1
+            elif "," in rng:
+                lo, hi = sorted(self.addr(x) for x in rng.split(","))
+            elif rng:
+                lo = hi = self.addr(rng)
+            else:
+                lo = hi = None
+        except ValueError:
+            return bad()
+        self.visual = None
+        if not rest:                                  # :N jumps to a row
+            if hi is not None:
+                self.move(hi)
+            return
+        g = re.match(r"g(?:lobal)?/(.+)/d(?:e(?:l(?:ete)?)?)?$", rest)
+        if self.files_tab and (g or re.match(r"d(e(l(e(te?)?)?)?)?\s*\d*$", rest)):
+            return self.note("the file browser is read-only", 3)
+        if g:                                         # :g/text/d - every shown row that matches
+            pat = g.group(1).lower()
+            pool = self.view if lo is None else self.view[max(0, lo):hi + 1]
+            return self.delete_list([s for s in pool if pat in s.title.lower() or pat in s.cwd.lower()])
+        m = re.match(r"([a-zA-Z]+)(!?)\s*(.*)$", rest)
+        if not m:
+            return bad()
+        cmd, bang, arg = m.groups()
+        is_cmd = lambda short, full: cmd.startswith(short) and full.startswith(cmd)
+        if is_cmd("d", "delete"):
+            if arg and not arg.isdigit():
+                return bad()
+            if lo is None:
+                lo = hi = self.sel
+            if arg:                                   # count starts at the last row of the range
+                lo, hi = hi, hi + int(arg) - 1
+            lo = max(0, lo)
+            self.sel = lo
+            self.delete_list(self.view[lo:hi + 1])
+        elif is_cmd("qa", "qall") or cmd in ("quita", "quitall"):
+            running = sum(1 for p in self.panes if p.key)
+            if running and not bang:
+                self.note("E37: %d agent%s running (add ! to override)" % (running, "" if running == 1 else "s"), 6)
+            else:
+                t.tmux("kill-server")
+        elif is_cmd("q", "quit") or cmd in ("x", "wq"):
+            t.tmux("detach-client")
+        elif is_cmd("clo", "close"):
+            p = t.slots(self.panes).get(int(arg)) if arg.isdigit() else None
+            if p and p.key:
+                t.close_slot(p.id)
+            elif not arg:
+                self.mode = "close"
+        elif is_cmd("h", "help"):
+            self.mode = "help"
+        elif cmd in ("fav", "star"):                  # :fav [path] - default: the folder shown
+            self.toggle_fav(os.path.join(self.base_dir(), os.path.expanduser(arg)) if arg else self.base_dir())
+        elif cmd in ("E", "Ex", "Exp", "Explore", "cd"):
+            self.chdir(os.path.join(self.base_dir(), os.path.expanduser(arg)) if arg else self.base_dir())
+        elif is_cmd("tabn", "tabnext") or is_cmd("tabp", "tabprevious"):
+            if self.files_tab:
+                self.tab = "sessions"
+            else:
+                self.chdir(self.fdir)
+        elif is_cmd("e", "edit") and arg:
+            self.edit_file(arg)
+        elif is_cmd("e", "edit"):
+            self.load_files() if self.files_tab else self.reload()
+            self.note("reloaded", 2)
+        elif is_cmd("noh", "nohlsearch"):
+            self.query = ""
+            self.refilter()
+        elif is_cmd("u", "undo"):
+            self.undo_delete()
+        elif is_cmd("on", "only"):
+            t.apply_layout(1)
+        elif is_cmd("sp", "split") or is_cmd("vs", "vsplit"):
+            t.apply_layout(2)
+        elif cmd == "layout" and arg in ("1", "2", "4"):
+            t.apply_layout(int(arg))
+        elif cmd == "new":
+            parts = arg.split(None, 1)
+            agent = next((a for a in src.ORDER if parts and (a == parts[0] or a.startswith(parts[0]))), None)
+            if not parts:
+                self.mode = "new_agent"
+            elif not agent:
+                bad()
+            elif len(parts) > 1:
+                self.start_new(agent, parts[1])
+            else:
+                s = self.current()
+                self.new_agent, self.mode = agent, "new_dir"
+                self.text = short_path(s.cwd if s and s.cwd and os.path.isdir(s.cwd) else src.HOME)
+        else:
+            bad()
+
+    # ------------------------------------------------------------ drawing
+
+    def put(self, y, x, text, attr=0):
+        h, w = self.scr.getmaxyx()
+        if 0 <= y < h and x < w:
+            try:
+                self.scr.addstr(y, x, clip(text, w - x), attr)
+            except curses.error:
+                pass                        # writing the bottom-right cell raises
+
+    def draw(self):
+        scr = self.scr
+        scr.erase()
+        h, w = scr.getmaxyx()
+        dim, bold = curses.A_DIM, curses.A_BOLD
+        y = 0
+
+        # agent windows
+        sb = t.sidebar(self.panes)
+        sl = t.slots(self.panes)
+        self.put(y, 0, " Windows", bold)
+        self.put(y, w - 9, "".join("[%d]" % n if n == self.layout() else " %d " % n for n in t.LAYOUTS), dim)
+        y += 1
+        for k in sorted(sl):
+            p = sl[k]
+            hidden = bool(sb and p.window != sb.window)
+            if not p.key and hidden:
+                continue
+            mark = "●" if p.key else "○"
+            text = " %d %s %s" % (k, mark, p.label or "empty")
+            if hidden:
+                text += " (hidden)"
+            agent = p.key.split(":")[1] if p.key.startswith("new:") else p.key.split(":")[0]
+            self.put(y, 0, text, (self.color.get(agent, 0) if p.key else dim) | (dim if hidden else 0))
+            y += 1
+        y += 1
+
+        # tab bar
+        self.put(y, 1, " Sessions ", dim if self.files_tab else curses.A_REVERSE)
+        self.put(y, 12, " Files ", curses.A_REVERSE if self.files_tab else dim)
+        self.put(y, w - 4, "gt", dim)
+        y += 1
+        if self.files_tab:
+            path = short_path(self.fdir)
+            self.put(y, 1, path if width(path) <= w - 3 else "…" + path[-(w - 4):], bold)
+            y += 1
+            if self.fquery or self.mode == "search":
+                self.put(y, 1, "/" + self.fquery + ("_" if self.mode == "search" else ""), bold)
+                y += 1
+
+        # filter tabs
+        x = 1
+        counts = {a: 0 for a in src.ORDER}
+        for s in self.sessions:
+            counts[s.agent] += 1
+        for a in ([] if self.files_tab else [None] + src.ORDER):
+            lab = "All" if a is None else "%s%d" % (src.AGENTS[a]["tag"], counts[a])
+            attr = curses.A_REVERSE if a == self.agent_filter else (self.color.get(a, 0) if a else 0)
+            self.put(y, x, lab, attr)
+            x += len(lab) + 1
+        y += 0 if self.files_tab else 1
+        if not self.files_tab and (self.query or self.mode == "search"):
+            self.put(y, 1, "/" + self.query + ("_" if self.mode == "search" else ""), bold)
+            y += 1
+
+        # session list
+        foot = 4
+        rows = max(1, h - y - foot)
+        self.list_y, self.list_rows = y, rows
+        if self.mode == "help":
+            for i, line in enumerate(HELP[:rows]):
+                self.put(y + i, 1, line)
+        elif self.files_tab:
+            self.draw_files(y, rows, w)
+        else:
+            self.sel = max(0, min(self.sel, len(self.view) - 1))
+            self.top = max(min(self.top, self.sel), self.sel - rows + 1, 0)
+            open_in = {p.key: p.slot for p in self.panes if p.key}
+            vr = self.vis_range()
+            if not self.view:
+                self.put(y + 1, 2, "no sessions" + (" match" if self.query or self.agent_filter else ""), dim)
+            for i in range(rows):
+                idx = self.top + i
+                if idx >= len(self.view):
+                    break
+                s = self.view[idx]
+                selected = idx == self.sel
+                base = curses.A_REVERSE if selected else 0
+                right = "▣%d" % open_in[s.key] if s.key in open_in else age(s.updated)
+                self.put(y + i, 0, " " * (w - 1), base)
+                self.put(y + i, 0, "★" if s.key in self.starred else " ",
+                         base | (0 if selected else self.color["star"]))
+                self.put(y + i, 2, src.AGENTS[s.agent]["tag"], base | (0 if selected else self.color[s.agent]) | bold)
+                marked = s.key in self.marked or bool(vr and vr[0] <= idx <= vr[1])
+                if marked:
+                    self.put(y + i, 1, "✓", base | (0 if selected else self.color["open"]) | bold)
+                self.put(y + i, 4, clip(s.title, w - 6 - len(right) - 1), base | (bold if marked else 0))
+                self.put(y + i, w - 1 - len(right), right,
+                         base | (0 if selected else (self.color["open"] if s.key in open_in else dim)))
+
+        # details of the selected session
+        s = self.current()
+        fy = h - foot
+        self.put(fy, 0, "─" * (w - 1), dim)
+        if self.files_tab:
+            if self.files and self.mode != "help":
+                name, is_dir, full, _fav = self.files[self.fsel]
+                self.put(fy + 1, 1, short_path(full) + ("/" if is_dir else ""), dim)
+                try:
+                    st = os.stat(full)
+                    size = "folder" if is_dir else "%d B" % st.st_size if st.st_size < 1024 else \
+                        "%.1f kB" % (st.st_size / 1024) if st.st_size < 1 << 20 else "%.1f MB" % (st.st_size / (1 << 20))
+                    self.put(fy + 2, 1, "%s · %s" % (size, time.strftime("%Y-%m-%d %H:%M",
+                                                                           time.localtime(st.st_mtime))), dim)
+                except OSError:
+                    pass
+        elif s and self.mode != "help":
+            self.put(fy + 1, 1, short_path(s.cwd) or "(folder unknown)", dim)
+            self.put(fy + 2, 1, "%s · %s · %s" % (src.AGENTS[s.agent]["name"],
+                     time.strftime("%Y-%m-%d %H:%M", time.localtime(s.updated)), s.id[-8:]), dim)
+
+        # prompt / message line
+        line, attr = "", bold
+        if self.mode == "new_agent":
+            line = "New: " + " ".join("%s=%s" % (src.AGENTS[a]["tag"].lower(), a) for a in src.ORDER
+                                      if src.find_bin(a)) + " Esc"
+        elif self.mode == "new_dir":
+            line = "Folder: " + self.text[-(w - 11):] + "_"
+        elif self.mode == "cmd":
+            line = ":" + self.text + "_"
+        elif self.mode == "rename":
+            line = "Name: " + self.text[-(w - 9):] + "_"
+        elif self.mode == "pick":
+            line = "All windows busy. Replace 1-4? Esc"
+        elif self.mode == "close":
+            line = "Close which window? 1-4 Esc"
+        elif self.mode == "list" and self.vis_range():
+            vr = self.vis_range()
+            line = "-- VISUAL LINE --  %d" % (vr[1] - vr[0] + 1)
+        elif self.msg and time.time() < self.msg_until:
+            line = self.msg
+        elif self.marked:
+            line = "%d selected: d delete  Esc clear" % len(self.marked)
+        elif self.errors:
+            line, attr = "! " + "; ".join("%s %s" % kv for kv in self.errors.items()), dim
+        else:
+            line, attr = ("⏎ open  - up  m fav  gt sessions" if self.files_tab
+                          else ":h help  / search  o new  dd del"), dim
+        self.put(h - 1, 0, " " + line, attr)
+        showcmd = self.count + {"\x17": "^W", "dg": "dg"}.get(self.op, self.op)
+        if showcmd and self.mode == "list":                 # pending count / operator, like vim's showcmd
+            self.put(h - 1, max(0, w - 2 - len(showcmd)), showcmd, bold)
+        scr.refresh()
+
+    # ------------------------------------------------------------ input
+
+    def on_key(self, ch):
+        m = self.mode
+        esc = ch == "\x1b"
+        if m == "help":
+            self.mode = "list"
+        elif m == "search":
+            which = "fquery" if self.files_tab else "query"
+            q = getattr(self, which)
+            if ch in ("\n", "\r") or esc:
+                self.mode = "list"
+                if esc:
+                    q = ""
+            elif ch in ("\x7f", "\b", curses.KEY_BACKSPACE):
+                q = q[:-1]
+            elif ch == "\x15":
+                q = ""
+            elif isinstance(ch, str) and ch.isprintable():
+                q += ch
+            setattr(self, which, q)
+            self.load_files() if self.files_tab else self.refilter()
+        elif m == "new_agent":
+            self.mode = "list"
+            pick = next((a for a in src.ORDER if isinstance(ch, str)
+                         and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
+            if pick and src.find_bin(pick):
+                s = self.current()
+                self.new_agent, self.mode = pick, "new_dir"
+                self.text = short_path(self.base_dir())
+            elif pick:
+                self.note("%s is not installed here" % src.AGENTS[pick]["name"])
+        elif m in ("new_dir", "cmd", "rename"):
+            enter = ch in ("\n", "\r")
+            back = ch in ("\x7f", "\b", curses.KEY_BACKSPACE)
+            if esc or (m == "cmd" and back and not self.text):
+                self.mode = "list"
+                self.visual = None
+            elif enter:
+                self.mode = "list"
+                if m == "new_dir":
+                    self.start_new(self.new_agent, self.text)
+                elif m == "cmd":
+                    self.run_command(self.text)
+                else:
+                    self.rename_current(self.text)
+            elif back:
+                self.text = self.text[:-1]
+            elif ch == "\x15":                       # Ctrl-U clears the line
+                self.text = ""
+            elif ch == "\x17":                       # Ctrl-W deletes a word
+                self.text = re.sub(r"\S*\s*$", "", self.text)
+            elif ch == "\t" and m == "new_dir":
+                self.complete_dir()
+            elif isinstance(ch, str) and ch.isprintable():
+                self.text += ch
+        elif m in ("pick", "close"):
+            self.mode = "list"
+            if isinstance(ch, str) and ch in "1234":
+                k = int(ch)
+                p = t.slots(self.panes).get(k)
+                if m == "close":
+                    if p and p.key:
+                        t.close_slot(p.id)
+                elif p and self.pending:
+                    t.focus(k)                       # un-park it first if it was hidden
+                    self.panes = t.panes()
+                    self.launch(*self.pending, slot=k)
+            self.pending = None
+        else:
+            self.on_list_key(ch)
+
+    def complete_dir(self):
+        p = os.path.expanduser(self.text)
+        head, tail = os.path.split(p)
+        try:
+            names = sorted(n for n in os.listdir(head or "/")
+                           if n.startswith(tail) and os.path.isdir(os.path.join(head, n))
+                           and (tail.startswith(".") or not n.startswith(".")))
+        except OSError:
+            return
+        if names:
+            common = os.path.commonprefix(names)
+            full = os.path.join(head, common) + ("/" if len(names) == 1 else "")
+            self.text = short_path(full)
+
+    def on_list_key(self, ch):
+        """Normal mode. Counts and operators work as in vim: 5j, 3dd, dG, 12G, 2^Ww."""
+        n = self.nrows
+        rows = max(2, getattr(self, "list_rows", 10))
+        if ch == curses.KEY_MOUSE:
+            return self.on_mouse()
+        if isinstance(ch, str) and ch.isdigit() and (ch != "0" or self.count):
+            self.count += ch
+            return
+        cnt = int(self.count) if self.count else None
+        self.count = ""
+        op, self.op = self.op, ""
+        if op:
+            return self.on_pending(op, ch, cnt)
+        c1 = cnt or 1
+        vr = self.vis_range()
+        cur = self.current()
+
+        if ch in ("j", curses.KEY_DOWN, "\x0e") or (ch == "n" and self.active_query):
+            self.move(self.pos + c1)
+        elif ch in ("k", curses.KEY_UP, "\x10") or (ch == "N" and self.active_query):
+            self.move(self.pos - c1)
+        elif ch in (curses.KEY_NPAGE, "\x06"):
+            self.move(self.pos + c1 * (rows - 1))
+        elif ch in (curses.KEY_PPAGE, "\x02"):
+            self.move(self.pos - c1 * (rows - 1))
+        elif ch == "\x04":
+            self.move(self.pos + rows // 2)
+        elif ch == "\x15":
+            self.move(self.pos - rows // 2)
+        elif ch in ("G", curses.KEY_END):
+            self.move(cnt - 1 if cnt else n - 1)
+        elif ch == curses.KEY_HOME:
+            self.move(0)
+        elif ch == "H":
+            self.move(self.first + c1 - 1)
+        elif ch == "M":
+            self.move(self.first + min(rows, n - self.first) // 2)
+        elif ch == "L":
+            self.move(min(n - 1, self.first + rows - 1) - c1 + 1)
+        elif self.files_tab:
+            self.on_files_key(ch)
+        elif ch in ("n", "N"):
+            self.note("E35: No previous search pattern")
+        elif ch in ("d", "x") and (vr or self.marked):      # a selection is deleted at once
+            self.delete_selection()
+        elif ch in ("g", "d", "c", "y", "Z", "f", "\x17"):  # wait for the second key
+            self.op, self.opcount = ch, cnt
+        elif ch in ("\n", "\r", curses.KEY_ENTER):
+            if cur:
+                self.visual = None
+                self.open_session(cur)
+        elif ch in ("o", "O"):
+            self.mode = "new_agent"
+        elif ch == "m" and cur:
+            if vr:                                           # star the whole selection
+                self.starred |= {s.key for s in self.view[vr[0]:vr[1] + 1]}
+                self.visual = None
+                self.save()
+                self.refilter()
+            else:
+                self.toggle_star()
+        elif ch == "r" and cur:
+            self.mode, self.text = "rename", cur.title
+        elif ch in ("V", "v") and cur:
+            self.visual = None if vr else cur.key
+        elif ch == "u":
+            self.undo_delete()
+        elif ch in ("/", "?"):
+            self.mode = "search"
+        elif ch == ":":
+            self.mode, self.text = "cmd", "'<,'>" if vr else ""
+        elif ch == " " and cur:
+            self.marked.symmetric_difference_update({cur.key})
+            self.move(self.sel + 1)
+        elif ch == "\x1b":
+            if vr:
+                self.visual = None
+            elif self.marked:
+                self.marked.clear()
+            elif self.query:
+                self.query = ""
+                self.refilter()
+        elif ch == "\x0c":
+            self.reload()
+            self.note("%d sessions" % len(self.sessions), 2)
+        elif ch == curses.KEY_F1:
+            self.mode = "help"
+        elif ch == "q":
+            self.note("Type  :q  to detach,  :qa!  to stop all", 6)
+        elif ch in ("\t", curses.KEY_BTAB):                  # only arrives with AGENTDECK_TAB=off
+            opts = [None] + src.ORDER
+            self.set_filter(opts[(opts.index(self.agent_filter) + (1 if ch == "\t" else -1)) % len(opts)])
+
+    def on_pending(self, op, ch, cnt):
+        """Second key of dd dj dk dG dgg, gg, cc, yy, ZZ, f{agent}, Ctrl-W {w c o s v}."""
+        n = self.nrows
+        given = cnt if self.opcount is None else self.opcount * (cnt or 1)
+        total = given or 1
+        sel = self.sel
+        cur = self.current()
+        if op == "g":
+            if ch == "g":
+                self.move(given - 1 if given else 0)
+            elif ch in ("t", "T"):                           # next tab: Sessions <-> Files
+                if self.files_tab:
+                    self.tab = "sessions"
+                else:
+                    self.chdir(self.fdir)
+            elif ch == "f" and not self.files_tab:           # go to the session's folder
+                self.chdir(self.base_dir())
+            elif ch == "h" and self.files_tab:               # netrw: toggle dot files
+                self.fhidden = not self.fhidden
+                self.load_files()
+        elif op == "d":
+            if ch == "d":
+                rows = self.view[sel:sel + total]
+            elif ch in ("j", curses.KEY_DOWN):
+                rows = self.view[sel:sel + total + 1]
+            elif ch in ("k", curses.KEY_UP):
+                lo = max(0, sel - total)
+                rows, self.sel = self.view[lo:sel + 1], lo
+            elif ch == "G":
+                lo, hi = sorted((sel, given - 1 if given else n - 1))
+                rows, self.sel = self.view[lo:hi + 1], lo
+            elif ch == "g":
+                self.op = "dg"
+                return
+            else:
+                return
+            self.delete_list(rows)
+        elif op == "dg":
+            if ch == "g":
+                self.sel = 0
+                self.delete_list(self.view[:sel + 1])
+        elif op == "c":
+            if ch in ("c", "w") and cur:
+                self.mode, self.text = "rename", cur.title
+        elif op == "y":
+            if ch == "y" and cur:
+                self.yank()
+        elif op == "Z":
+            if ch == "Z":
+                t.tmux("detach-client")
+        elif op == "f":
+            agent = next((a for a in src.ORDER if isinstance(ch, str)
+                          and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
+            if agent or ch == "a":
+                self.set_filter(agent)
+        elif op == "\x17":
+            if ch in ("w", "l", "\x17", curses.KEY_RIGHT):
+                t.focus(given or 1)
+            elif ch == "c":
+                p = t.slots(self.panes).get(given) if given else None
+                if p and p.key:
+                    t.close_slot(p.id)
+                elif not given:
+                    self.mode = "close"
+            elif ch == "o":
+                t.apply_layout(1)
+            elif ch in ("s", "v"):
+                t.apply_layout(2)
+
+    def on_mouse(self):
+        try:
+            _, _x, y, _, b = curses.getmouse()
+        except curses.error:
+            return
+        if b & getattr(curses, "BUTTON4_PRESSED", 0):
+            self.pos = max(0, self.pos - 3)
+        elif b & getattr(curses, "BUTTON5_PRESSED", 0x200000):
+            self.pos = min(self.nrows - 1, self.pos + 3)
+        elif self.list_y <= y < self.list_y + self.list_rows and self.first + y - self.list_y < self.nrows:
+            self.pos = self.first + y - self.list_y
+            if b & curses.BUTTON1_DOUBLE_CLICKED:
+                self.on_files_key("\n") if self.files_tab else self.open_session(self.current())
+
+    # ------------------------------------------------------------ main loop
+
+    def run(self):
+        curses.curs_set(0)
+        curses.use_default_colors()
+        many = curses.COLORS >= 256
+        self.color = {}
+        for i, (name, fg) in enumerate((("claude", 208 if many else curses.COLOR_YELLOW),
+                                         ("opencode", curses.COLOR_CYAN),
+                                         ("copilot", curses.COLOR_MAGENTA),
+                                         ("cursor", 75 if many else curses.COLOR_BLUE),
+                                         ("star", 220 if many else curses.COLOR_YELLOW),
+                                         ("open", curses.COLOR_GREEN), ("shell", curses.COLOR_GREEN),
+                                         ("edit", curses.COLOR_GREEN)), 1):
+            curses.init_pair(i, fg, -1)
+            self.color[name] = curses.color_pair(i)
+        curses.mousemask(curses.ALL_MOUSE_EVENTS)
+        curses.mouseinterval(250)
+        self.scr.timeout(1000)
+        self.scr.keypad(True)
+
+        t.apply_layout(self.state.get("layout", 2))
+        self.poll()
+        self.reload()
+        while True:
+            self.draw()
+            try:
+                ch = self.scr.get_wch()
+            except curses.error:
+                ch = None                            # timeout: periodic refresh
+            except KeyboardInterrupt:
+                ch = "q"
+            if ch == curses.KEY_RESIZE:
+                continue
+            if ch is not None:
+                self.on_key(ch)
+            typing = self.mode == "new_dir"          # tmux leaves Tab to us while a folder is typed
+            if typing != self.typing:
+                self.typing = typing
+                t.tmux("set-option", "-p", "-t", os.environ.get("TMUX_PANE", ""), "@adeck_typing",
+                       "1" if typing else "0")
+            self.poll()
+            if time.time() - self.last_load > (3 if self.launched else 15):
+                self.reload()
+
+
+def main():
+    curses.wrapper(lambda scr: Sidebar(scr).run())
+
+
+if __name__ == "__main__":
+    main()

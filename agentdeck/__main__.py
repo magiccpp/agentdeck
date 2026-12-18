@@ -1,0 +1,98 @@
+"""Launcher: create the deck's tmux server if needed, then attach to it."""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+
+from . import __version__
+from . import tmuxctl as t
+
+KEYS = " Tab next window | M-0 sessions | M-1..4 window | M-s split 1/2/4 | M-z zoom | M-q detach "
+
+
+def create(cols, rows):
+    sidebar_cmd = ("while true; do %s && exit; echo; echo '[agentdeck] sidebar stopped - "
+                   "press Enter to restart it'; read _; done" % t.pycmd("agentdeck.sidebar"))
+    env = dict(os.environ, AGENTDECK_SOCKET=t.SOCK)
+    env.pop("TMUX", None)
+    subprocess.run(["tmux", "-L", t.SOCK, "-f", "/dev/null", "new-session", "-d", "-s", t.SESSION,
+                    "-n", "deck", "-x", str(cols), "-y", str(rows), sidebar_cmd], check=True, env=env)
+    first = t.tmux("list-panes", "-t", t.SESSION, "-F", "#{pane_id}")
+    t.tmux("set-option", "-p", "-t", first, "@adeck_role", "sidebar")
+
+    for scope, opt, val in (
+        ("-s", "escape-time", "10"),
+        ("-s", "extended-keys", "on"),              # Shift+Enter etc. reach the agents
+        ("-s", "focus-events", "on"),
+        ("-g", "default-terminal", "tmux-256color"),
+        ("-g", "mouse", "on"),
+        ("-g", "history-limit", "20000"),
+        ("-g", "set-clipboard", "on"),
+        ("-g", "status", "on"),
+        ("-g", "status-style", "bg=colour236,fg=colour248"),
+        ("-g", "status-left", "#[fg=colour214,bold] AgentDeck #[default]" + KEYS),
+        ("-g", "status-left-length", "200"),
+        ("-g", "status-right", ""),
+        ("-g", "window-status-format", ""),
+        ("-g", "window-status-current-format", ""),
+        ("-g", "pane-border-status", "top"),
+        ("-g", "pane-border-style", "fg=colour240"),
+        ("-g", "pane-active-border-style", "fg=colour214"),
+        ("-g", "pane-border-format",
+         "#{?@adeck_role, Sessions ,#{?@adeck_slot, #{@adeck_slot} "
+         "#{?@adeck_label,#{@adeck_label},empty} ,}}"),
+    ):
+        t.tmux("set-option", scope, opt, val)
+    t.tmux("set-option", "-as", "terminal-features", ",*:RGB:extkeys")
+
+    ctl = lambda *a: t.pycmd("agentdeck.ctl", *a)
+    for n in range(5):
+        t.tmux("bind-key", "-n", "M-%d" % n, "run-shell", "-b", ctl("focus", n))
+    # Tab walks sessions -> window 1 -> 2 ... ; Alt-i sends a real Tab to the agent.
+    # AGENTDECK_TAB=sidebar keeps Tab for the agents and only leaves the session list with it.
+    # The sidebar sets @adeck_typing while it needs Tab itself (folder completion).
+    if os.environ.get("AGENTDECK_TAB", "all") == "sidebar":
+        steal = "#{&&:#{!=:#{@adeck_role},},#{!=:#{@adeck_typing},1}}"
+    else:
+        steal = "#{!=:#{@adeck_typing},1}"
+    if os.environ.get("AGENTDECK_TAB") != "off":
+        t.tmux("bind-key", "-n", "Tab", "if-shell", "-F", steal,
+               "run-shell -b '%s'" % ctl("next"), "send-keys Tab")
+    t.tmux("bind-key", "-n", "M-i", "send-keys", "Tab")
+    t.tmux("bind-key", "-n", "M-s", "run-shell", "-b", ctl("cycle"))
+    t.tmux("bind-key", "-n", "M-z", "resize-pane", "-Z")
+    t.tmux("bind-key", "-n", "M-q", "detach-client")
+    for hook in ("client-resized", "client-attached"):
+        t.tmux("set-hook", "-g", hook, "run-shell -b " + "'%s'" % ctl("relayout").replace("'", "'\\''"))
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="agentdeck", description="Terminal manager for AI coding agents.")
+    ap.add_argument("--kill", action="store_true", help="stop the deck and every agent running in it")
+    ap.add_argument("--no-attach", action="store_true", help="create the deck but do not attach")
+    ap.add_argument("--size", default="", help="COLSxROWS for a deck created without a terminal")
+    ap.add_argument("--version", action="version", version=__version__)
+    a = ap.parse_args()
+
+    if not shutil.which("tmux"):
+        sys.exit("agentdeck needs tmux (sudo apt install tmux)")
+    if a.kill:
+        t.tmux("kill-server")
+        return
+    if subprocess.run(["tmux", "-L", t.SOCK, "has-session", "-t", t.SESSION],
+                      capture_output=True).returncode != 0:
+        if a.size:
+            cols, rows = (int(x) for x in a.size.lower().split("x"))
+        else:
+            cols, rows = shutil.get_terminal_size((200, 50))
+            rows -= 1                                    # status line
+        create(cols, rows)
+    if a.no_attach:
+        return
+    os.environ.pop("TMUX", None)                         # allow running inside another tmux
+    os.execvp("tmux", ["tmux", "-L", t.SOCK, "attach-session", "-t", t.SESSION])
+
+
+if __name__ == "__main__":
+    main()

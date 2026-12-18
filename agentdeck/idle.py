@@ -1,0 +1,68 @@
+"""Placeholder shown in an agent window that has nothing running."""
+import os
+import select
+import shutil
+import subprocess
+import sys
+import termios
+import tty
+
+from .tmuxctl import tmux
+
+PANE = os.environ.get("TMUX_PANE", "")
+
+
+def set_opts(key="", label=""):
+    for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", "")):
+        if val:
+            tmux("set-option", "-p", "-t", PANE, opt, val)
+        else:
+            tmux("set-option", "-p", "-u", "-t", PANE, opt)
+
+
+def draw(note):
+    cols, rows = shutil.get_terminal_size()
+    slot = tmux("display-message", "-p", "-t", PANE, "#{@adeck_slot}") or "?"
+    lines = ["Window %s is empty" % slot, "",
+             "Pick a session on the left and press Enter,",
+             "or press n there to start a new one.", "",
+             "Enter here opens a shell."]
+    if note:
+        lines += ["", note]
+    out = ["\033[2J\033[H\033[?25l"]
+    top = max(0, (rows - len(lines)) // 2)
+    for i, l in enumerate(lines):
+        style = "\033[1m" if i == 0 else "\033[2m"
+        out.append("\033[%d;%dH%s%s\033[0m" % (top + i + 1, max(1, (cols - len(l)) // 2 + 1), style, l[:cols]))
+    sys.stdout.write("".join(out))
+    sys.stdout.flush()
+
+
+def main():
+    code = sys.argv[1] if len(sys.argv) > 1 else ""
+    note = "(previous agent exited with status %s)" % code if code not in ("", "0") else ""
+    set_opts()
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    while True:
+        tty.setcbreak(fd)
+        try:
+            draw(note)
+            r, _, _ = select.select([fd], [], [], 2.0)      # redraw also picks up resizes
+            ch = os.read(fd, 64) if r else b""
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        if ch in (b"\r", b"\n"):
+            sys.stdout.write("\033[2J\033[H\033[?25h")
+            sys.stdout.flush()
+            set_opts("shell:%s" % PANE, "shell")
+            subprocess.call([os.environ.get("SHELL", "/bin/bash")])
+            set_opts()
+            note = ""
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
