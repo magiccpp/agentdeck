@@ -23,7 +23,8 @@ A terminal UI for running several AI coding agents side by side on Linux.
 - **Left panel** – vim keys throughout. A Files tab (`gt`) browses folders and
   opens files in vim. The Sessions tab is one history list for Claude Code, opencode, GitHub Copilot CLI
   and Cursor CLI. Star a session to pin it to the top, delete it, resume it, or
-  start a new one.
+  start a new one. Titles too long for a row are shown in full, wrapped
+  over up to three lines, under the list for the selected session.
 - **Right panel** – 1, 2 or 4 windows. Each is a real terminal running one agent.
 
 ## Requirements

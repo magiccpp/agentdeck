@@ -67,6 +67,30 @@ def clip(s, w):
     return "".join(out) + "…"
 
 
+def wrap(s, w, n):
+    """Break s into at most n lines of w terminal cells, at spaces where possible."""
+    lines, s = [], " ".join(s.split())
+    while s and len(lines) < n:
+        if width(s) <= w:
+            lines.append(s)
+            break
+        if len(lines) == n - 1:
+            lines.append(clip(s, w))
+            break
+        used = cut = 0
+        for i, c in enumerate(s):
+            used += width(c)
+            if used > w:
+                break
+            cut = i + 1
+        sp = s.rfind(" ", 0, cut + 1)
+        if sp > cut // 2:
+            cut = sp
+        lines.append(s[:cut].rstrip())
+        s = s[cut:].lstrip()
+    return lines
+
+
 def age(ts):
     d = max(0, time.time() - ts)
     for unit, sec in (("y", 31536000), ("mo", 2592000), ("d", 86400), ("h", 3600), ("m", 60)):
@@ -699,7 +723,8 @@ class Sidebar:
             y += 1
 
         # session list
-        foot = 4
+        tl = 0 if self.files_tab or self.mode == "help" else 3 if h >= 24 else 1   # lines for the full title
+        foot = 4 + tl
         rows = max(1, h - y - foot)
         self.list_y, self.list_rows = y, rows
         if self.mode == "help":
@@ -750,6 +775,9 @@ class Sidebar:
                 except OSError:
                     pass
         elif s and self.mode != "help":
+            for i, line in enumerate(wrap(s.title, w - 3, tl)):
+                self.put(fy + 1 + i, 1, line)
+            fy += tl
             self.put(fy + 1, 1, short_path(s.cwd) or "(folder unknown)", dim)
             self.put(fy + 2, 1, "%s · %s · %s" % (src.AGENTS[s.agent]["name"],
                      time.strftime("%Y-%m-%d %H:%M", time.localtime(s.updated)), s.id[-8:]), dim)
