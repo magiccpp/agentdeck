@@ -34,7 +34,7 @@ import subprocess
 from agentdeck import tmuxctl as t
 tm = lambda *a: subprocess.run(["tmux", "-L", "adlay"] + list(a), capture_output=True, text=True)
 for W, H in ((200, 50), (140, 40), (80, 24), (301, 77)):
-    for n in (1, 2, 4):
+    for n in (1, 2, 3, 4):
         tm("-f", "/dev/null", "new-session", "-d", "-s", "w%dx%d" % (W, n), "-x", str(W), "-y", str(H), "sleep 99")
         for _ in range(n): tm("split-window", "-d", "sleep 99"); tm("select-layout", "tiled")
         tgt = "w%dx%d" % (W, n)

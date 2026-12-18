@@ -17,7 +17,7 @@ A terminal UI for running several AI coding agents side by side on Linux.
  ~/git/webapp              │                               │
  Claude Code · 2026-12-18… │                               │
  :h help  / search  o new  │                               │
- AgentDeck  Tab next window | M-0 sessions | M-1..4 window | M-s split 1/2/4 | M-z zoom
+ AgentDeck  Tab next window | M-0 sessions | M-1..4 window | M-s split 1-4 | M-z zoom
 ```
 
 - **Left panel** – vim keys throughout. A Files tab (`gt`) browses folders and
@@ -92,7 +92,7 @@ Windows and leaving
 | Key | Action |
 | --- | --- |
 | `Ctrl-W w` / `2 Ctrl-W w` | go to the next window / window 2 |
-| `Ctrl-W o` or `:only`, `Ctrl-W v` or `:vs`, `:layout 4` | 1, 2 or 4 windows |
+| `Ctrl-W o` or `:only`, `Ctrl-W v` or `:vs`, `:layout 1..4` | force 1 to 4 windows (`:layout auto` goes back to one per running program) |
 | `Ctrl-W c` or `:close 2` | close a window (stops what runs in it) |
 | `:q` or `ZZ` | detach; agents keep running |
 | `:qa!` | stop every agent and quit (`:qa` refuses while agents run) |
@@ -125,7 +125,7 @@ Anywhere (handled by tmux, so they work while an agent or vim has focus):
 | `Alt-i` | send a real Tab to the program in the window |
 | `Alt-0` | focus the left panel |
 | `Alt-1` … `Alt-4` | focus a window |
-| `Alt-s` | cycle 1 → 2 → 4 windows |
+| `Alt-s` | cycle 1 → 2 → 3 → 4 windows by hand (the next window opened or closed returns to the automatic split) |
 | `Alt-z` | zoom the focused window to full screen and back |
 | `Alt-q` | detach |
 
@@ -141,11 +141,15 @@ in the left panel).
 
 - Shrinking the layout never kills a working agent. Its window is parked and shown
   as `(hidden)` in the Windows list; `Alt-N` or a larger layout brings it back.
-- If every window is busy the layout grows (1 → 2 → 4); at 4 you are asked which
-  window to replace.
-- Two windows sit side by side on a wide terminal and stack on a narrow one.
-- When an agent exits, its window returns to the empty placeholder. `Enter` there
-  opens a plain shell.
+- The right side is split only as far as needed: one window per running agent,
+  shell or editor. One is full size, two and three sit side by side, four make a
+  2 × 2 grid; opening a fifth asks which window to replace. With nothing running
+  there is a single empty window.
+- When a window's program ends the split shrinks again and the remaining windows
+  are renumbered 1..n.
+- Two or three windows stack on top of each other when the terminal is too narrow
+  to put them side by side.
+- `Enter` in the empty window opens a plain shell.
 - Deleting moves Claude Code, Copilot and Cursor sessions to
   `~/.local/share/agentdeck/trash/`; `u` moves the last batch back. opencode sessions are deleted from
   its database in a single transaction (any number takes a fraction of a second)

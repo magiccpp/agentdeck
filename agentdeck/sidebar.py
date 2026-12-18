@@ -211,7 +211,7 @@ class Sidebar:
 
     def layout(self):
         sb = t.sidebar(self.panes)
-        return sb.layout if sb else 2
+        return sb.layout if sb else 1
 
     def free_slot(self):
         sb = t.sidebar(self.panes)
@@ -225,8 +225,8 @@ class Sidebar:
         """Run argv in a free window, growing the layout or asking which one to replace."""
         if slot is None:
             target = self.free_slot()
-            while not target and self.layout() < 4:
-                t.apply_layout(2 if self.layout() == 1 else 4)
+            if not target:                  # every window is in use: split off one more (up to 4)
+                t.apply_layout("auto", extra=1)
                 self.panes = t.panes()
                 target = self.free_slot()
             if not target:
@@ -643,8 +643,10 @@ class Sidebar:
             t.apply_layout(1)
         elif is_cmd("sp", "split") or is_cmd("vs", "vsplit"):
             t.apply_layout(2)
-        elif cmd == "layout" and arg in ("1", "2", "4"):
+        elif cmd == "layout" and arg in ("1", "2", "3", "4"):
             t.apply_layout(int(arg))
+        elif cmd == "layout" and arg in ("", "auto"):
+            t.apply_layout("auto")
         elif is_cmd("te", "terminal") or is_cmd("sh", "shell"):
             self.start_new("shell", os.path.join(self.base_dir(), os.path.expanduser(arg)))
         elif cmd == "new":
@@ -685,7 +687,7 @@ class Sidebar:
         sb = t.sidebar(self.panes)
         sl = t.slots(self.panes)
         self.put(y, 0, " Windows", bold)
-        self.put(y, w - 9, "".join("[%d]" % n if n == self.layout() else " %d " % n for n in t.LAYOUTS), dim)
+        self.put(y, w - 13, "".join("[%d]" % n if n == self.layout() else " %d " % n for n in t.LAYOUTS), dim)
         y += 1
         for k in sorted(sl):
             p = sl[k]
@@ -1115,7 +1117,7 @@ class Sidebar:
         self.scr.timeout(1000)
         self.scr.keypad(True)
 
-        t.apply_layout(self.state.get("layout", 2))
+        t.apply_layout("auto")
         self.poll()
         self.reload()
         while True:

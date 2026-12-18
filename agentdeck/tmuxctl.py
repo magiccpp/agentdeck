@@ -15,7 +15,7 @@ SOCK = os.environ.get("AGENTDECK_SOCKET") or "agentdeck"
 SESSION = "deck"
 PKG_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIDEBAR_WIDTH = int(os.environ.get("AGENTDECK_SIDEBAR", "40"))
-LAYOUTS = (1, 2, 4)
+LAYOUTS = (1, 2, 3, 4)
 
 Pane = namedtuple("Pane", "id window role slot key label active index main_window layout cwd")
 
@@ -73,14 +73,20 @@ def _csum(s):
     return c
 
 
-def _stacked(width):
-    """Two windows go side by side only when each gets a usable width."""
-    return width < 150
+def _stacked(width, n=2):
+    """Two or three windows go side by side only when each gets a usable width."""
+    return width < (150 if n == 2 else 135)
+
+
+def _parts(total, n):
+    """Sizes of n cells sharing total cells, with one separator cell between neighbours."""
+    free = total - (n - 1)
+    return [free // n + (1 if i >= n - free % n else 0) for i in range(n)]
 
 
 def slot_order(n):
     """Slot numbers in tmux pane order for a layout of n windows (4 = two columns)."""
-    return {1: [1], 2: [1, 2], 4: [1, 3, 2, 4]}[n]
+    return {1: [1], 2: [1, 2], 3: [1, 2, 3], 4: [1, 3, 2, 4]}[n]
 
 
 def layout_string(W, H, n, side=SIDEBAR_WIDTH):
@@ -88,25 +94,33 @@ def layout_string(W, H, n, side=SIDEBAR_WIDTH):
     side = max(12, min(side, W // 3))
     x0, R = side + 1, W - side - 1
     leaf = lambda w, h, x, y: "%dx%d,%d,%d,0" % (w, h, x, y)
-    col = lambda w, x: "%dx%d,%d,0[%s,%s]" % (
-        w, H, x, leaf(w, (H - 1) // 2, x, 0), leaf(w, H - 1 - (H - 1) // 2, x, (H - 1) // 2 + 1))
+
+    def col(w, x, k=2):                     # k windows on top of each other
+        cells, y = [], 0
+        for h in _parts(H, k):
+            cells.append(leaf(w, h, x, y))
+            y += h + 1
+        return "%dx%d,%d,0[%s]" % (w, H, x, ",".join(cells))
+
     if n == 1:
         right = leaf(R, H, x0, 0)
-    elif n == 2 and _stacked(R):
-        right = col(R, x0)
+    elif n in (2, 3) and _stacked(R, n):
+        right = col(R, x0, n)
     else:
-        w1 = (R - 1) // 2
-        w2 = R - 1 - w1
-        if n == 2:
-            right = "%s,%s" % (leaf(w1, H, x0, 0), leaf(w2, H, x0 + w1 + 1, 0))
-        else:
-            right = "%s,%s" % (col(w1, x0), col(w2, x0 + w1 + 1))
+        cells, x = [], x0
+        for w in _parts(R, 2 if n == 4 else n):
+            cells.append(col(w, x) if n == 4 else leaf(w, H, x, 0))
+            x += w + 1
+        right = ",".join(cells)
     body = "%dx%d,0,0{%s,%s}" % (W, H, leaf(side, H, 0, 0), right)
     return "%04x,%s" % (_csum(body), body)
 
 
-def apply_layout(n=None):
-    """Make the deck show n agent windows (default: keep the current count)."""
+def apply_layout(n=None, extra=0):
+    """Make the deck show n agent windows (default: keep the current count).
+
+    n="auto": one window per running agent (plus `extra` empty ones), at least one.
+    Running windows are renumbered 1..k first, so a closed window leaves no gap."""
     lock = open("/tmp/agentdeck-%s-%d.lock" % (SOCK, os.getuid()), "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     try:
@@ -114,8 +128,16 @@ def apply_layout(n=None):
         sb = sidebar(ps)
         if not sb:
             return
+        if n == "auto":
+            sl = slots(ps)
+            busy = sorted(k for k, p in sl.items() if p.key)
+            for new, old in enumerate(busy + sorted(k for k in sl if k not in busy), 1):
+                if new != old:
+                    tmux("set-option", "-p", "-t", sl[old].id, "@adeck_slot", str(new))
+            n = max(1, min(4, len(busy) + extra))
+            ps = panes()
         if n not in LAYOUTS:
-            n = sb.layout if sb.layout in LAYOUTS else 2
+            n = sb.layout if sb.layout in LAYOUTS else 1
         tmux("set-option", "-g", "@adeck_layout", str(n))
         sl = slots(ps)
         active = next((p.id for p in ps if p.active and p.window == sb.window), sb.id)
@@ -172,7 +194,10 @@ def run_in_slot(pane_id, argv, cwd, key, label):
 
 
 def close_slot(pane_id):
+    for opt in ("@adeck_key", "@adeck_label", "@adeck_cwd"):
+        tmux("set-option", "-p", "-u", "-t", pane_id, opt)
     tmux("respawn-pane", "-k", "-t", pane_id, idle_cmd())
+    apply_layout("auto")
 
 
 def focus_next():
@@ -195,9 +220,9 @@ def focus(slot):
             tmux("select-pane", "-t", sb.id)
         return
     sb = sidebar(ps)
-    n = sb.layout if sb else 2
-    if slot > n or slot not in slots(ps):
-        apply_layout(2 if slot <= 2 else 4)
+    p = slots(ps).get(slot)
+    if p and sb and p.window != sb.window:           # parked: show every running window again
+        apply_layout("auto")
         ps = panes()
     p = slots(ps).get(slot)
     if p:

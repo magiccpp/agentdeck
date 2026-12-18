@@ -7,7 +7,7 @@ import sys
 import termios
 import tty
 
-from .tmuxctl import tmux
+from .tmuxctl import pycmd, tmux
 
 PANE = os.environ.get("TMUX_PANE", "")
 
@@ -20,12 +20,19 @@ def set_opts(key="", label=""):
             tmux("set-option", "-p", "-u", "-t", PANE, opt)
 
 
+def shrink():
+    """This window stopped being used: let the deck drop the split it no longer needs.
+
+    Run by the tmux server, not here: the relayout may remove this very pane."""
+    tmux("run-shell", "-b", pycmd("agentdeck.ctl", "auto"))
+
+
 def draw(note):
     cols, rows = shutil.get_terminal_size()
     slot = tmux("display-message", "-p", "-t", PANE, "#{@adeck_slot}") or "?"
     lines = ["Window %s is empty" % slot, "",
              "Pick a session on the left and press Enter,",
-             "or press n there to start a new one.", "",
+             "or press o there to start a new one.", "",
              "Enter here opens a shell."]
     if note:
         lines += ["", note]
@@ -42,6 +49,8 @@ def main():
     code = sys.argv[1] if len(sys.argv) > 1 else ""
     note = "(previous agent exited with status %s)" % code if code not in ("", "0") else ""
     set_opts()
+    if code:                                # started because an agent exited (not a fresh window)
+        shrink()
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     while True:
@@ -58,6 +67,7 @@ def main():
             set_opts("shell:%s" % PANE, "shell")
             subprocess.call([os.environ.get("SHELL", "/bin/bash")])
             set_opts()
+            shrink()
             note = ""
 
 

@@ -9,7 +9,7 @@ import sys
 from . import __version__
 from . import tmuxctl as t
 
-KEYS = " Tab next window | M-0 sessions | M-1..4 window | M-s split 1/2/4 | M-z zoom | M-q detach "
+KEYS = " Tab next window | M-0 sessions | M-1..4 window | M-s split 1-4 | M-z zoom | M-q detach "
 
 
 def read_dotenv(path=".env"):
