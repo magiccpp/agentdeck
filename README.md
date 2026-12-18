@@ -16,7 +16,7 @@ A terminal UI for running several AI coding agents side by side on Linux.
   …                        │                               │
  ~/git/webapp              │                               │
  Claude Code · 2026-12-18… │                               │
- :h help  / search  o new  │                               │
+ :h help  / search  O new  │                               │
  AgentDeck  Tab next window | M-0 sessions | M-1..4 window | M-s split 1-4 | M-z zoom
 ```
 
@@ -69,11 +69,11 @@ Sessions
 | Key | Action |
 | --- | --- |
 | `Enter` | resume the session in a free window (jumps to it if already open) |
-| `o` or `:new [agent] [folder]` | new session: pick the agent, then the folder (`Tab` completes) |
-| `:term [folder]` (`:sh`), or `o` then `s` | plain command line in a free window, in the given folder or the selected session's |
-| `r` or `cc` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
+| `O` or `:new [agent] [folder]` | new session: pick the agent, then the folder (`Tab` completes) |
+| `:term [folder]` (`:sh`), or `O` then `s` | plain command line in a free window, in the given folder or the selected session's |
+| `r` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
 | `m` | star / unstar – starred sessions stay on top |
-| `sc` `so` `sp` `su`, or `:switch agent` | continue the session in another agent (Claude, opencode, coPilot, cUrsor) – see below |
+| `c` `o` `p` `U`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot or Cursor (`U`, because `u` is undo); nothing happens if it already is that agent – see below |
 | `yy` | yank the shell command that resumes the session (tmux buffer + clipboard) |
 
 Deleting – never asks; sessions open in a window are skipped
@@ -134,7 +134,7 @@ The mouse works too: click a window to focus it, click or scroll the list,
 double-click to open. Hold `Shift` to select text with the terminal.
 
 Where it differs from vim, on purpose: `/` filters the list instead of jumping,
-`r` renames (you asked for it; `cc` is the vim spelling), `m` takes no mark letter,
+`r` renames, `c` `o` `p` `U` hand the session to another agent (so a new session is `O`), `m` takes no mark letter,
 `f` takes an agent letter, and plain `Tab` changes window (`Ctrl-W w` also works
 in the left panel).
 
@@ -151,7 +151,7 @@ in the left panel).
 - Two or three windows stack on top of each other when the terminal is too narrow
   to put them side by side.
 - `Enter` in the empty window opens a plain shell.
-- Switching agents (`so`, `:switch cursor` …) does not convert one tool's history
+- Switching agents (`o`, `:switch cursor` …) does not convert one tool's history
   into another's format. The conversation so far is written as markdown to
   `.agentdeck/handoff-<agent>-<id>.md` in the session's folder (the folder ignores
   itself in git), and the other agent is started there with a first prompt that

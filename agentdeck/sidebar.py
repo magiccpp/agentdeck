@@ -17,17 +17,17 @@ HELP = [
     "j k  ^F ^B ^D ^U  H M L    move",
     "gg  G  5G  :5              go to row",
     "Enter      resume session",
-    "o          new session (o s = shell)",
+    "O          new session (O s = shell)",
     ":term [dir]  :sh           new shell",
     "dd  3dd  dj  dG  dgg       delete",
     "V … d      visual select, delete",
     "ggVG d  or  :%d            delete all shown",
     ":d 10  :3,9d  :g/text/d    delete (ex)",
     "u          undo delete (not opencode)",
-    "r  cc      rename",
+    "r          rename",
     "m          star (keep on top)",
-    "sc so sp su  :switch cursor",
-    "           continue in another agent",
+    "c o p U    continue the session in",
+    "    Claude opencode coPilot cUrsor",
     "/ ?  n N   search, next, previous",
     "Esc  :noh  clear search",
     "fc fo fp fu fa   filter by agent",
@@ -276,7 +276,7 @@ class Sidebar:
     def switch_session(self, s, agent):
         """Continue a session in another agent: it starts with the conversation so far as a file."""
         if not s or agent == s.agent:
-            return self.note("already a %s session" % src.AGENTS[agent]["name"])
+            return                          # already that agent: nothing to do
         cwd = s.cwd or src.HOME
         if not os.path.isdir(cwd):
             return self.note("folder is gone: %s" % short_path(cwd), 6)
@@ -829,8 +829,8 @@ class Sidebar:
         # prompt / message line
         line, attr = "", bold
         if self.mode == "new_agent":
-            line = "New: " + " ".join("%s=%s" % (src.AGENTS[a]["tag"].lower(), a) for a in src.ORDER
-                                      if src.find_bin(a)) + " s=shell Esc"
+            line = "New: " + " ".join("%s=%s" % (src.AGENTS[a]["tag"].lower(), a[:6]) for a in src.ORDER
+                                      if src.find_bin(a)) + " s=sh"
         elif self.mode == "new_dir":
             line = "Folder: " + self.text[-(w - 11):] + "_"
         elif self.mode == "cmd":
@@ -852,7 +852,7 @@ class Sidebar:
             line, attr = "! " + "; ".join("%s %s" % kv for kv in self.errors.items()), dim
         else:
             line, attr = ("⏎ open  - up  m fav  gt sessions" if self.files_tab
-                          else ":h help  / search  o new  dd del"), dim
+                          else ":h help  / search  O new  dd del"), dim
         self.put(h - 1, 0, " " + line, attr)
         showcmd = self.count + {"\x17": "^W", "dg": "dg"}.get(self.op, self.op)
         if showcmd and self.mode == "list":                 # pending count / operator, like vim's showcmd
@@ -997,13 +997,15 @@ class Sidebar:
             self.note("E35: No previous search pattern")
         elif ch in ("d", "x") and (vr or self.marked):      # a selection is deleted at once
             self.delete_selection()
-        elif ch in ("g", "d", "c", "y", "Z", "f", "s", "\x17"):  # wait for the second key
+        elif ch in ("c", "o", "p", "U") and cur and not vr:  # continue it in that agent
+            self.switch_session(cur, {"c": "claude", "o": "opencode", "p": "copilot", "U": "cursor"}[ch])
+        elif ch in ("g", "d", "y", "Z", "f", "\x17"):  # wait for the second key
             self.op, self.opcount = ch, cnt
         elif ch in ("\n", "\r", curses.KEY_ENTER):
             if cur:
                 self.visual = None
                 self.open_session(cur)
-        elif ch in ("o", "O"):
+        elif ch == "O":
             self.mode = "new_agent"
         elif ch == "m" and cur:
             if vr:                                           # star the whole selection
@@ -1086,20 +1088,12 @@ class Sidebar:
             if ch == "g":
                 self.sel = 0
                 self.delete_list(self.view[:sel + 1])
-        elif op == "c":
-            if ch in ("c", "w") and cur:
-                self.mode, self.text = "rename", cur.title
         elif op == "y":
             if ch == "y" and cur:
                 self.yank()
         elif op == "Z":
             if ch == "Z":
                 t.tmux("detach-client")
-        elif op == "s":                                      # substitute the agent
-            agent = next((a for a in src.ORDER if isinstance(ch, str)
-                          and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
-            if agent and cur and not self.files_tab:
-                self.switch_session(cur, agent)
         elif op == "f":
             agent = next((a for a in src.ORDER if isinstance(ch, str)
                           and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
