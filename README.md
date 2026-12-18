@@ -73,6 +73,7 @@ Sessions
 | `:term [folder]` (`:sh`), or `o` then `s` | plain command line in a free window, in the given folder or the selected session's |
 | `r` or `cc` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
 | `m` | star / unstar – starred sessions stay on top |
+| `sc` `so` `sp` `su`, or `:switch agent` | continue the session in another agent (Claude, opencode, coPilot, cUrsor) – see below |
 | `yy` | yank the shell command that resumes the session (tmux buffer + clipboard) |
 
 Deleting – never asks; sessions open in a window are skipped
@@ -150,6 +151,14 @@ in the left panel).
 - Two or three windows stack on top of each other when the terminal is too narrow
   to put them side by side.
 - `Enter` in the empty window opens a plain shell.
+- Switching agents (`so`, `:switch cursor` …) does not convert one tool's history
+  into another's format. The conversation so far is written as markdown to
+  `.agentdeck/handoff-<agent>-<id>.md` in the session's folder (the folder ignores
+  itself in git), and the other agent is started there with a first prompt that
+  tells it to read that file, summarise where things stand and wait. Tool calls are
+  kept as one line each without their output; histories over 200 000 characters
+  keep the beginning and the end. The original session is left as it is, and the
+  new one gets its name.
 - Deleting moves Claude Code, Copilot and Cursor sessions to
   `~/.local/share/agentdeck/trash/`; `u` moves the last batch back. opencode sessions are deleted from
   its database in a single transaction (any number takes a fraction of a second)

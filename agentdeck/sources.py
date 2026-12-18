@@ -103,11 +103,15 @@ def find_bin(agent):
     return found
 
 
-def command(agent, sid=None):
-    """argv that starts (sid=None) or resumes a session. None if not installed."""
+def command(agent, sid=None, prompt=None):
+    """argv that starts (sid=None) or resumes a session. None if not installed.
+
+    A new session can be given its first prompt."""
     exe = find_bin(agent)
     if not exe:
         return None
+    if sid is None and prompt:
+        return [exe] + {"opencode": ["--prompt"], "copilot": ["-i"]}.get(agent, []) + [prompt]
     if sid is None:
         return [exe]
     if agent == "opencode":
@@ -322,6 +326,147 @@ def load_cursor(known_cwds=()):
                            by_hash.get(os.path.basename(os.path.dirname(chat_dir)), ""),
                            mtime, created, chat_dir))
     return out
+
+
+# ---------------------------------------------------------------- transcript / handoff
+
+def _short(x, limit):
+    x = x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)
+    x = x.strip()
+    return x if len(x) <= limit else x[:limit] + " …[cut]"
+
+
+def _content_text(c):
+    """Text of a message whose content is a string or a list of typed blocks."""
+    if isinstance(c, str):
+        return c
+    out = []
+    for x in c if isinstance(c, list) else []:
+        if not isinstance(x, dict):
+            continue
+        t = x.get("type")
+        if t == "text":
+            out.append(x.get("text", ""))
+        elif t in ("tool_use", "tool-call"):
+            out.append("[tool %s: %s]" % (x.get("name") or x.get("toolName", "?"),
+                                          _short(x.get("input") or x.get("args") or "", 300)))
+        elif t in ("tool_result", "tool-result"):
+            out.append("[result: %s]" % _short(_content_text(x.get("content") or x.get("result") or ""), 400))
+    return "\n".join(o for o in out if o)
+
+
+def _transcript_claude(s):
+    for line in open(s.path, errors="replace"):
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        if d.get("type") not in ("user", "assistant") or d.get("isMeta") or d.get("isSidechain"):
+            continue
+        text = _content_text((d.get("message") or {}).get("content"))
+        if d["type"] == "user" and text.lstrip().startswith("<"):
+            continue                        # slash-command and reminder wrappers
+        yield d["type"], text
+
+
+def _transcript_opencode(s):
+    con = _ro(os.path.join(opencode_dir(), "opencode.db"))
+    try:
+        parts = {}
+        for mid, data in con.execute("select message_id, data from part where session_id=? "
+                                     "order by time_created, id", (s.id,)):
+            parts.setdefault(mid, []).append(json.loads(data))
+        for mid, data in con.execute("select id, data from message where session_id=? "
+                                     "order by time_created, id", (s.id,)):
+            out = []
+            for p in parts.get(mid, []):
+                if p.get("type") == "text" and not p.get("synthetic"):
+                    out.append(p.get("text", ""))
+                elif p.get("type") == "tool":
+                    st = p.get("state") or {}
+                    out.append("[tool %s: %s]\n[result: %s]" % (
+                        p.get("tool", "?"), _short(st.get("input") or "", 300), _short(st.get("output") or "", 400)))
+            yield json.loads(data).get("role", "assistant"), "\n".join(o for o in out if o)
+    finally:
+        con.close()
+
+
+def _transcript_copilot(s):
+    for line in open(os.path.join(s.path, "events.jsonl"), errors="replace"):
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        t, data = str(d.get("type", "")), d.get("data") or {}
+        role = "user" if t.startswith("user.message") else "assistant" if t.startswith("assistant.message") else ""
+        if role and isinstance(data, dict):
+            yield role, _content_text(data.get("content") or data.get("text") or "")
+
+
+def _transcript_cursor(s):
+    con = _ro(os.path.join(s.path, "store.db"))
+    try:
+        for (data,) in con.execute("select data from blobs order by rowid"):
+            try:
+                d = json.loads(bytes(data).decode() if not isinstance(data, str) else data)
+            except Exception:
+                continue                    # binary tree nodes
+            if isinstance(d, dict) and d.get("role") in ("user", "assistant"):
+                yield d["role"], _content_text(d.get("content"))
+    finally:
+        con.close()
+
+
+def transcript(s):
+    """[(role, text)] of a session: what was said, with tool calls reduced to one line each."""
+    fn = {"claude": _transcript_claude, "opencode": _transcript_opencode,
+          "copilot": _transcript_copilot, "cursor": _transcript_cursor}[s.agent]
+    out = []
+    for role, text in fn(s):
+        text = text.strip()
+        if not text:
+            continue
+        if out and out[-1][0] == role:
+            out[-1] = (role, out[-1][1] + "\n" + text)
+        else:
+            out.append((role, text))
+    return out
+
+
+HANDOFF_MAX = 200_000        # characters; longer histories keep the beginning and the end
+
+
+def write_handoff(s, cwd):
+    """Save the session's conversation as markdown in <cwd>/.agentdeck/ for another agent to read.
+
+    Returns (path relative to cwd, number of turns). The folder ignores itself in git."""
+    turns = transcript(s)
+    if not turns:
+        raise ValueError("the session has no readable conversation")
+    body = "".join("## %s\n\n%s\n\n" % ("User" if r == "user" else "Assistant", t) for r, t in turns)
+    if len(body) > HANDOFF_MAX:
+        head = HANDOFF_MAX // 10
+        body = (body[:head] + "\n\n…[%d characters of the middle left out]…\n\n" % (len(body) - HANDOFF_MAX)
+                + body[-(HANDOFF_MAX - head):])
+    d = os.path.join(cwd, ".agentdeck")
+    os.makedirs(d, exist_ok=True)
+    ignore = os.path.join(d, ".gitignore")
+    if not os.path.exists(ignore):
+        with open(ignore, "w") as f:
+            f.write("*\n")
+    name = "handoff-%s-%s.md" % (s.agent, s.id[-8:])
+    with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+        f.write("# %s\n\nConversation so far, from %s (session %s) in %s.\n"
+                "Tool calls are shortened to one line; their full output is not included.\n\n%s"
+                % (s.title, AGENTS[s.agent]["name"], s.id, cwd, body))
+    return os.path.join(".agentdeck", name), len(turns)
+
+
+def handoff_prompt(s, rel):
+    return ("This session continues work that was started in %s. The conversation so far is saved in "
+            "the file %s in the current folder. Read that file completely first. Then reply with a short "
+            "summary of where the work stands and wait for my next instruction; do not change anything yet."
+            % (AGENTS[s.agent]["name"], rel))
 
 
 # ---------------------------------------------------------------- all / delete

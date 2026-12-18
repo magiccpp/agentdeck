@@ -26,6 +26,8 @@ HELP = [
     "u          undo delete (not opencode)",
     "r  cc      rename",
     "m          star (keep on top)",
+    "sc so sp su  :switch cursor",
+    "           continue in another agent",
     "/ ?  n N   search, next, previous",
     "Esc  :noh  clear search",
     "fc fo fp fu fa   filter by agent",
@@ -141,6 +143,7 @@ class Sidebar:
         self.opcount = None
         self.visual = None                  # key of the row where V was pressed
         self.undo = []                      # batches of trashed sessions, newest last
+        self.handoff = {}                   # placeholder key -> title to give the session once it exists
         self.launched = {}                  # placeholder key -> (agent, cwd, time) of new sessions
 
     # ------------------------------------------------------------ state
@@ -206,6 +209,9 @@ class Sidebar:
                 t.tmux("set-option", "-p", "-t", p.id, "@adeck_key", s.key)
                 taken.add(s.key)
                 del self.launched[p.key]
+                if p.key in self.handoff:
+                    s.title = self.titles[s.key] = self.handoff.pop(p.key)
+                    self.save()
 
     # ------------------------------------------------------------ actions
 
@@ -266,6 +272,26 @@ class Sidebar:
         key = "new:%s:%d" % (agent, time.time() * 1000)
         self.launched[key] = (agent, cwd, time.time())
         self.launch(argv, cwd, key, "%s: new in %s" % (agent, short_path(cwd)))
+
+    def switch_session(self, s, agent):
+        """Continue a session in another agent: it starts with the conversation so far as a file."""
+        if not s or agent == s.agent:
+            return self.note("already a %s session" % src.AGENTS[agent]["name"])
+        cwd = s.cwd or src.HOME
+        if not os.path.isdir(cwd):
+            return self.note("folder is gone: %s" % short_path(cwd), 6)
+        if not src.find_bin(agent):
+            return self.note("%s is not installed here" % src.AGENTS[agent]["name"])
+        try:
+            rel, turns = src.write_handoff(s, cwd)
+        except Exception as e:
+            return self.note("cannot read the session: %s" % e, 8)
+        key = "new:%s:%d" % (agent, time.time() * 1000)
+        self.launched[key] = (agent, cwd, time.time())
+        self.handoff[key] = s.title         # the new session keeps the name
+        self.launch(src.command(agent, prompt=src.handoff_prompt(s, rel)), cwd, key,
+                    "%s: %s" % (agent, clip(s.title, 60)))
+        self.note("%d turn%s handed to %s" % (turns, "" if turns == 1 else "s", src.AGENTS[agent]["name"]), 6)
 
     def toggle_star(self):
         s = self.current()
@@ -649,6 +675,12 @@ class Sidebar:
             t.apply_layout("auto")
         elif is_cmd("te", "terminal") or is_cmd("sh", "shell"):
             self.start_new("shell", os.path.join(self.base_dir(), os.path.expanduser(arg)))
+        elif is_cmd("sw", "switch"):
+            agent = next((a for a in src.ORDER if arg and (a == arg or a.startswith(arg))), None)
+            if agent and self.current() and not self.files_tab:
+                self.switch_session(self.current(), agent)
+            else:
+                bad()
         elif cmd == "new":
             parts = arg.split(None, 1)
             agent = next((a for a in src.ORDER + ["shell"]
@@ -965,7 +997,7 @@ class Sidebar:
             self.note("E35: No previous search pattern")
         elif ch in ("d", "x") and (vr or self.marked):      # a selection is deleted at once
             self.delete_selection()
-        elif ch in ("g", "d", "c", "y", "Z", "f", "\x17"):  # wait for the second key
+        elif ch in ("g", "d", "c", "y", "Z", "f", "s", "\x17"):  # wait for the second key
             self.op, self.opcount = ch, cnt
         elif ch in ("\n", "\r", curses.KEY_ENTER):
             if cur:
@@ -1063,6 +1095,11 @@ class Sidebar:
         elif op == "Z":
             if ch == "Z":
                 t.tmux("detach-client")
+        elif op == "s":                                      # substitute the agent
+            agent = next((a for a in src.ORDER if isinstance(ch, str)
+                          and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
+            if agent and cur and not self.files_tab:
+                self.switch_session(cur, agent)
         elif op == "f":
             agent = next((a for a in src.ORDER if isinstance(ch, str)
                           and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
