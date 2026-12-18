@@ -185,3 +185,7 @@ and keys injected without a terminal. `tools/test_stores.sh` checks opencode
 delete against a copy of the database, the Cursor parser against a synthetic
 store, and the generated layout strings against tmux. `tools/test_batch.sh` compares
 the batch delete with `opencode session delete` on two copies of the database.
+
+## License
+
+MIT – see [LICENSE](LICENSE).
