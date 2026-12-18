@@ -17,7 +17,8 @@ HELP = [
     "j k  ^F ^B ^D ^U  H M L    move",
     "gg  G  5G  :5              go to row",
     "Enter      resume session",
-    "o          new session",
+    "o          new session (o s = shell)",
+    ":term [dir]  :sh           new shell",
     "dd  3dd  dj  dG  dgg       delete",
     "V … d      visual select, delete",
     "ggVG d  or  :%d            delete all shown",
@@ -34,7 +35,6 @@ HELP = [
     "^W w  2^W w  ^W c  ^W o    windows",
     ":only  :vs  :layout 4  :close 2",
     ":new claude ~/dir          new session",
-    ":term [dir]  or  o s       command line",
     ":q  ZZ     detach    :qa!  stop all",
     "gt         Sessions <-> Files tab",
     "gf         browse the session's folder",
@@ -735,8 +735,11 @@ class Sidebar:
         rows = max(1, h - y - foot)
         self.list_y, self.list_rows = y, rows
         if self.mode == "help":
-            for i, line in enumerate(HELP[:rows]):
+            self.htop = max(0, min(getattr(self, "htop", 0), len(HELP) - rows))
+            for i, line in enumerate(HELP[self.htop:self.htop + rows]):
                 self.put(y + i, 1, line)
+            if len(HELP) > rows:            # does not fit: j / k scroll
+                self.put(y + rows + 1, 1, "-- j/k scroll, other key closes --", curses.A_BOLD)
         elif self.files_tab:
             self.draw_files(y, rows, w)
         else:
@@ -828,7 +831,11 @@ class Sidebar:
         m = self.mode
         esc = ch == "\x1b"
         if m == "help":
-            self.mode = "list"
+            step = {"j": 1, "k": -1, curses.KEY_DOWN: 1, curses.KEY_UP: -1, " ": 10, "\x06": 10, "\x02": -10}.get(ch)
+            if step:
+                self.htop = getattr(self, "htop", 0) + step
+            else:
+                self.mode, self.htop = "list", 0
         elif m == "search":
             which = "fquery" if self.files_tab else "query"
             q = getattr(self, which)
