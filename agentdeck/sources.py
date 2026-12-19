@@ -23,11 +23,15 @@ AGENTS = {
     "copilot":  {"name": "Copilot CLI", "tag": "P", "bins": ["copilot"]},
     "cursor":   {"name": "Cursor CLI",  "tag": "U", "bins": ["cursor-agent", "agent"]},
     "codex":    {"name": "Codex CLI",   "tag": "X", "bins": ["codex"]},
+    # Perplexity's coding agent (github.com/perplexityai/perplexity; not the pplx search tool). Its
+    # sessions live on Perplexity's servers: it can be started and handed a session here, but there
+    # is no history of it to list yet.
+    "perplexity": {"name": "Perplexity", "tag": "L", "bins": ["perplexity"]},
     # copilot-tui (github.com/magiccpp/copilot365-tui): a chat with Microsoft 365 Copilot, not a
     # coding agent. It has no folder, and a session cannot be continued *in* it.
     "m365":     {"name": "Copilot 365", "tag": "M", "bins": ["copilot-tui"], "chat": True},
 }
-ORDER = ["claude", "opencode", "copilot", "cursor", "codex", "m365"]
+ORDER = ["claude", "opencode", "copilot", "cursor", "codex", "perplexity", "m365"]
 CODING = [a for a in ORDER if not AGENTS[a].get("chat")]
 
 
@@ -146,7 +150,7 @@ def command(agent, sid=None, prompt=None, path=""):
     if not exe:
         return None
     if sid is None and prompt:
-        return [exe] + {"opencode": ["--prompt"], "copilot": ["-i"]}.get(agent, []) + [prompt]
+        return [exe] + {"opencode": ["--prompt"], "copilot": ["-i"], "perplexity": ["-p"]}.get(agent, []) + [prompt]
     if sid is None:
         return [exe]
     if agent == "opencode":

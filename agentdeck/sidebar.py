@@ -35,7 +35,8 @@ HELP = [
     "  agent: asks which one, Esc cancels",
     "/ ?  n N   search, next, previous",
     "Esc  :noh  clear search",
-    "fc fo fp fu fx fm  only that agent, fa all",
+    "fc fo fp fu fx fl fm  only that agent,",
+    "           fa all (l = perpLexity)",
     "Space      select single rows",
     "yy         yank resume command",
     "^L  :e     reload history",
@@ -1319,6 +1320,7 @@ class Sidebar:
                                          ("star", 220 if many else curses.COLOR_YELLOW),
                                          ("open", curses.COLOR_GREEN), ("shell", curses.COLOR_GREEN),
                                          ("m365", 39 if many else curses.COLOR_CYAN),
+                                         ("perplexity", 37 if many else curses.COLOR_CYAN),
                                          ("edit", curses.COLOR_GREEN)), 1):
             curses.init_pair(i, fg, -1)
             self.color[name] = curses.color_pair(i)

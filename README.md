@@ -32,7 +32,7 @@ A terminal UI for running several AI coding agents side by side on Linux.
 ## Requirements
 
 Linux, `tmux` ≥ 3.2, Python ≥ 3.8 (standard library only), and whichever agent
-CLIs you use (`claude`, `opencode`, `copilot`, `cursor-agent`, `codex`).
+CLIs you use (`claude`, `opencode`, `copilot`, `cursor-agent`, `codex`, `perplexity`).
 
 ## Run
 
@@ -84,10 +84,11 @@ Sessions
 | `Enter` | resume the session in a free window (jumps to it if already open) |
 | `a` or `:new [agent] [folder]` | add a new session: pick the agent, then the folder (`Tab` completes) |
 | `:term [folder]` (`:sh`), or `a` then `s` | plain command line in a free window, in the given folder or the selected session's |
+| `a` then `l`, or `:new perplexity [folder]` | [Perplexity's coding agent](https://github.com/perplexityai/perplexity) (`perplexity`, not the `pplx` search tool) in a free window. Other sessions can be continued in it (`c` `l`). Its own sessions are kept on Perplexity's servers and are not in the list yet: resume one inside it with `/sessions`, or `perplexity --resume last` in the folder |
 | `a` then `m`, or `:new m365` | Microsoft 365 Copilot chat ([copilot-tui](https://github.com/magiccpp/copilot365-tui)) in a free window, if `copilot-tui` is installed. It is a chat, not a coding agent: no folder is asked for, no session can be continued *in* it (`c` on a chat hands it to a coding agent), and it is never closed for being idle. Its chats are listed with an `M` – only the ones kept on this computer, see [below](#copilot-365-chats) |
 | `r` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
 | `m` | star / unstar – starred sessions stay on top |
-| `c` then `c` `o` `p` `u` `x`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot, Cursor or Codex. `c` only asks which agent; nothing starts until the second key, and `Esc` or any other key cancels – see below |
+| `c` then `c` `o` `p` `u` `x` `l`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot, Cursor, Codex or Perplexity. `c` only asks which agent; nothing starts until the second key, and `Esc` or any other key cancels – see below |
 | `yy` | yank the shell command that resumes the session (tmux buffer + clipboard) |
 
 Deleting – never asks; sessions open in a window are skipped
