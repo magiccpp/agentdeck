@@ -5,8 +5,10 @@ the argv that starts a new session or resumes an existing one.
 """
 import glob
 import hashlib
+import html
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -215,13 +217,29 @@ def _cached(name, paths, parse):
 
 # ---------------------------------------------------------------- Claude Code
 
+_PROJECT_MSG = re.compile(r'<(message|cited)\b[^>]*\b(?:from="human"|author="user")[^>]*>(.*?)</\1>', re.S)
+
+
+def _claude_user_text(c):
+    """What the user wrote in a user turn; "" for slash-command and reminder wrappers.
+
+    A session driven from a claude.ai project gets the user's messages wrapped in
+    <wake> / <relay> tags: the text inside is still the user's."""
+    s = c.lstrip()
+    if not s.startswith("<"):
+        return c
+    if s.startswith(("<wake", "<relay", "<project_claude_message")):
+        return "\n".join(html.unescape(m[1].strip()) for m in _PROJECT_MSG.findall(s))
+    return ""
+
+
 def _claude_parse(path):
     """Title, cwd and creation time from one transcript."""
     title = prompt = cwd = ""
     created = 0.0
     with open(path, errors="replace") as f:
         for n, line in enumerate(f):
-            head = n < 400 and not (prompt and cwd)
+            head = (n < 400 or (n < 5000 and '"type":"user"' in line)) and not (prompt and cwd)
             if not head and "-title" not in line and '"summary"' not in line:
                 continue
             try:
@@ -243,15 +261,15 @@ def _claude_parse(path):
                     if isinstance(c, list):
                         c = " ".join(x.get("text", "") for x in c
                                      if isinstance(x, dict) and x.get("type") == "text")
-                    if isinstance(c, str) and c.strip() and not c.lstrip().startswith("<"):
-                        prompt = c
+                    if isinstance(c, str):
+                        prompt = _claude_user_text(c).strip()
     return {"title": _one_line(title.lstrip("\0") or prompt), "cwd": cwd, "created": created,
             "empty": not prompt and not title}
 
 
 def load_claude():
     out = []
-    for path, st, ent in _cached("claude-cache.json",
+    for path, st, ent in _cached("claude-cache-2.json",
                                  glob.glob(os.path.join(claude_dir(), "projects", "*", "*.jsonl")), _claude_parse):
         if ent["empty"]:
             continue
@@ -556,8 +574,8 @@ def _transcript_claude(s):
         if d.get("type") not in ("user", "assistant") or d.get("isMeta") or d.get("isSidechain"):
             continue
         text = _content_text((d.get("message") or {}).get("content"))
-        if d["type"] == "user" and text.lstrip().startswith("<"):
-            continue                        # slash-command and reminder wrappers
+        if d["type"] == "user":
+            text = _claude_user_text(text)  # drops slash-command and reminder wrappers
         yield d["type"], text
 
 
