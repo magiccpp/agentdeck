@@ -67,6 +67,7 @@ def configure():
         ("-g", "mouse", "on"),
         ("-g", "history-limit", "20000"),
         ("-g", "set-clipboard", "on"),
+        ("-g", "allow-passthrough", "on"),          # opencode copies with OSC 52 wrapped for tmux
         ("-g", "status", "on"),
         ("-g", "status-style", "bg=colour236,fg=colour248"),
         ("-g", "status-left", "#[fg=colour214,bold] AgentDeck #[default]" + KEYS),
