@@ -275,7 +275,7 @@ moves it back. copilot-tui needs nothing for that.
 
 `tools/import_windows_claude.py` copies the sessions of Claude Code on Windows
 (`/mnt/c/Users/*/.claude`) into WSL, so that they are listed here and `Enter` resumes them.
-A session made in `C:\\some\\folder` is filed under `/mnt/c/some/folder`, with the folder
+A session made in `C:\some\folder` is filed under `/mnt/c/some/folder`, with the folder
 recorded in its lines changed to match – Claude Code only finds a session again from its
 folder. Nothing on the Windows side is changed. Run it again to fetch what is new; sessions
 continued in WSL since they were copied are left alone. `--dry-run` only reports.
