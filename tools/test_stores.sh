@@ -10,8 +10,12 @@ XDG_DATA_HOME=$T/data python3 - <<'EOF'
 from agentdeck import sources as s
 a = s.load_opencode(); victim = min(a, key=lambda x: x.updated)
 print("before", len(a), "deleting", victim.id, victim.title)
-print(s.delete(victim))
-b = s.load_opencode(); print("after", len(b), "still there:", any(x.id == victim.id for x in b))
+con = s._ro(victim.path); v2 = "session_v2" in s._tables(con); con.close()
+if v2:      # opencode 2 deletes through its background service, which would act on the real data
+    print("skipped: opencode 2 store, delete goes through the opencode CLI")
+else:
+    print(s.delete(victim))
+    b = s.load_opencode(); print("after", len(b), "still there:", any(x.id == victim.id for x in b))
 EOF
 echo "real db untouched: $(python3 -c "
 from agentdeck import sources as s; print(len(s.load_opencode()))")"

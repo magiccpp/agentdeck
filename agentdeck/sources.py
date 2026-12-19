@@ -244,24 +244,35 @@ def load_claude():
 
 # ---------------------------------------------------------------- opencode
 
+def _tables(con):
+    return {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
+
+
 def load_opencode():
     out = []
     db = os.path.join(opencode_dir(), "opencode.db")
     if os.path.exists(db):
         con = _ro(db)
         try:
-            cols = {r[1] for r in con.execute("pragma table_info(session)")}
-            where = []
-            if "parent_id" in cols:
-                where.append("parent_id is null")       # skip sub-agent sessions
-            if "time_archived" in cols:
-                where.append("time_archived is null")
-            q = "select id,title,directory,time_created,time_updated from session"
-            if where:
-                q += " where " + " and ".join(where)
-            for sid, title, d, tc, tu in con.execute(q):
-                out.append(Session("opencode", sid, _one_line(title) or "(untitled)", d or "",
-                                   (tu or tc or 0) / 1000.0, (tc or 0) / 1000.0, db))
+            seen = set()
+            for tb in ("session_v2", "session"):        # opencode 2 writes session_v2 and leaves
+                cols = {r[1] for r in con.execute("pragma table_info(%s)" % tb)}   # the old table behind
+                if "id" not in cols:
+                    continue
+                where = []
+                if "parent_id" in cols:
+                    where.append("parent_id is null")       # skip sub-agent sessions
+                if "time_archived" in cols:
+                    where.append("time_archived is null")
+                q = "select id,title,directory,time_created,time_updated from " + tb
+                if where:
+                    q += " where " + " and ".join(where)
+                for sid, title, d, tc, tu in con.execute(q):
+                    if sid in seen:                         # the newer table decides what is shown
+                        continue
+                    out.append(Session("opencode", sid, _one_line(title) or "(untitled)", d or "",
+                                       (tu or tc or 0) / 1000.0, (tc or 0) / 1000.0, db))
+                seen = {r[0] for r in con.execute("select id from " + tb)}
         finally:
             con.close()
         return out
@@ -484,6 +495,28 @@ def _transcript_claude(s):
 def _transcript_opencode(s):
     con = _ro(os.path.join(opencode_dir(), "opencode.db"))
     try:
+        if "session_message" in _tables(con):       # opencode 2
+            rows = con.execute("select id, type, data from session_message where session_id=? "
+                               "order by seq", (s.id,)).fetchall()
+            for mid, typ, data in rows:
+                if typ not in ("user", "assistant"):
+                    continue
+                d = json.loads(data)
+                out = [d.get("text") or ""] if typ == "user" else []
+                for (pdata,) in con.execute("select data from session_part where message_id=? "
+                                            "order by ordinal", (mid,)):
+                    p = json.loads(pdata)
+                    if p.get("type") == "text":
+                        out.append(p.get("text", ""))
+                    elif p.get("type") == "tool":
+                        st = p.get("state") or {}
+                        res = st.get("content") or st.get("output") or st.get("error") or ""
+                        out.append("[tool %s: %s]\n[result: %s]" % (
+                            p.get("name") or p.get("tool") or "?", _short(st.get("input") or "", 300),
+                            _short(_content_text(res) if isinstance(res, list) else res, 400)))
+                yield typ, "\n".join(o for o in out if o)
+            if rows:
+                return                              # older sessions are still in the old tables
         parts = {}
         for mid, data in con.execute("select message_id, data from part where session_id=? "
                                      "order by time_created, id", (s.id,)):
@@ -669,7 +702,8 @@ def delete_opencode_batch(ids):
     try:
         tables = [r[0] for r in con.execute("select name from sqlite_master where type='table'")]
         cols = {tb: {r[1] for r in con.execute("pragma table_info(`%s`)" % tb)} for tb in tables}
-        if "id" not in cols.get("session", ()) or "aggregate_id" not in cols.get("event_sequence", ()):
+        if "id" not in cols.get("session", ()) or "aggregate_id" not in cols.get("event_sequence", ()) \
+                or "session_v2" in cols:              # opencode 2: its service owns the data, ask it
             con.close()
             return _opencode_cli_delete(ids)
         shared = set()

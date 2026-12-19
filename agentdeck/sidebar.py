@@ -304,8 +304,13 @@ class Sidebar:
                 del self.launched[k]        # (a leftover would also keep the panel from picking up new code)
                 self.handoff.pop(k, None)
         for p in self.panes:
-            if not p.key.startswith("new:") or p.key not in self.launched:
+            if not p.key.startswith("new:"):
                 continue
+            if p.key not in self.launched:  # started before this panel was: the window itself says
+                bits = p.key.split(":")     # which agent, where and when ("new:agent:ms")
+                if len(bits) != 3 or bits[1] not in src.AGENTS or not bits[2].isdigit():
+                    continue
+                self.launched[p.key] = (bits[1], p.cwd, int(bits[2]) / 1000.0)
             agent, cwd, since = self.launched[p.key]
             cand = [s for s in self.sessions if s.agent == agent and s.key not in taken
                     and s.created >= since - 2 and (not s.cwd or s.cwd == cwd)]
@@ -317,6 +322,10 @@ class Sidebar:
                 if p.key in self.handoff:
                     s.title = self.titles[s.key] = self.handoff.pop(p.key)
                     self.save()
+
+    def fresh(self):
+        """A session was started in the last ten minutes and is not in the history yet."""
+        return any(time.time() - v[2] < 600 for v in self.launched.values())
 
     # ------------------------------------------------------------ actions
 
@@ -1332,7 +1341,7 @@ class Sidebar:
             polled = time.time()
             if ch is not None:
                 self.on_key(ch)
-            elif self.mode == "list" and not (self.op or self.launched or self.marked or self.visual):
+            elif self.mode == "list" and not (self.op or self.fresh() or self.marked or self.visual):
                 restart_if_updated(stamp)   # idle: pick up a `git pull` without restarting the deck
             typing = self.mode == "new_dir"          # tmux leaves Tab to us while a folder is typed
             if typing != self.typing:
@@ -1341,7 +1350,7 @@ class Sidebar:
                        "1" if typing else "0")
             self.poll()
             self.watch_idle()
-            if time.time() - self.last_load > (3 if self.launched else 15):
+            if time.time() - self.last_load > (3 if self.fresh() else 15):
                 self.reload()
 
 
