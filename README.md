@@ -88,10 +88,10 @@ Sessions
 | `a` then `m`, or `:new m365` | Microsoft 365 Copilot chat ([copilot-tui](https://github.com/magiccpp/copilot365-tui)) in a free window, if `copilot-tui` is installed. It is a chat, not a coding agent: no folder is asked for, no session can be continued *in* it (`c` on a chat hands it to a coding agent), and it is never closed for being idle. Its chats are listed with an `M` – only the ones kept on this computer, see [below](#copilot-365-chats) |
 | `r` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
 | `m` | star / unstar – starred sessions stay on top |
-| `t`, or `:mv [folder]` | move the session – or the selected ones (`Space`, `V`) – to a folder of your own: type its name (`Tab` goes through the existing ones), a new name makes the folder, no name takes the session out of its folder |
-| `Enter` on a folder, `-` or `Esc` inside | open the folder, go back to the top level |
-| `:mkdir name`, `:rmdir [name]`, `r` on a folder | make an empty folder, remove one (its sessions are back at the top level, nothing is deleted), rename it. `dd` removes a folder only when it is empty |
-| `c` then `c` `o` `p` `u` `x` `l`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot, Cursor, Codex or Perplexity. `c` only asks which agent; nothing starts until the second key, and `Esc` or any other key cancels – see below |
+| `t` | move the session – or the selected ones (`Space`, `V`) – to a folder of your own. A box opens with **(no folder)**, your folders and **+ new folder…**: `j` `k` choose, `Enter` moves, `n` asks for a new folder's name, `Esc` leaves things as they are. The box starts on where the session is now |
+| `Enter` on a folder | open it (its sessions are listed under it, indented) or collapse it. `-` or `Esc` on a session collapses the folder it is in |
+| `m` on a folder | star it: starred folders come first |
+| `:mv [folder]`, `:mkdir name`, `:rmdir [name]`, `r` on a folder | the same from the command line (`:mv` without a name: out of its folder); make an empty folder; remove one (its sessions are back at the top level, nothing is deleted); rename it. `dd` removes a folder only when it is empty |
 | `yy` | yank the shell command that resumes the session (tmux buffer + clipboard) |
 
 Deleting – never asks; sessions open in a window are skipped
@@ -188,9 +188,9 @@ in the left panel).
   off (`tabs.mode` through `OPENCODE_CLI_CONFIG_CONTENT`, for that window only): a window holds
   one session and the left panel is the list. opencode started outside agentdeck is not changed.
 - Folders are agentdeck's own way to group sessions, kept in `state.json`; the agents know
-  nothing of them and no file moves. They are rows at the top of the list. A session is in one
-  folder or in none; the top level shows the ones in none. A search (`/`) from the top level
-  looks through every folder, and the line above the title says which folder a hit is in.
+  nothing of them and no file moves. They are rows at the top of the list, open or collapsed
+  (remembered). A session is in one folder or in none. A search (`/`) looks through every
+  folder and lists the hits flat; the line above the title says which folder a hit is in.
 - Deleting a Perplexity session moves this computer's transcript to the trash (`u` brings it
   back) and takes it off the list. The session itself stays on Perplexity's servers; remove it
   there with `perplexity computer session delete ID`.
