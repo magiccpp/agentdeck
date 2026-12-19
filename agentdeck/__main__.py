@@ -53,6 +53,27 @@ def create(cols, rows):
     configure()
 
 
+# belong to one terminal or one shell, not to the deck
+NOT_SHARED = {"TMUX", "TMUX_PANE", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM", "SHLVL",
+              "PWD", "OLDPWD", "_", "COLUMNS", "LINES", "WINDOWID", "AGENTDECK_SOCKET", "PYTHONPATH"}
+
+
+def sync_env():
+    """Give a deck that already runs the environment of the shell that attaches to it.
+
+    tmux starts every window with the environment its server was started with, so a variable
+    exported since (EDITOR in ~/.bashrc, a key in .env) would never reach a new agent. What
+    differs is set on the server; windows opened from now on have it, running programs keep theirs."""
+    have = {}
+    for line in t.tmux("show-environment", "-g").split("\n"):
+        k, eq, v = line.partition("=")
+        if eq:
+            have[k] = v
+    for k, v in os.environ.items():
+        if k not in NOT_SHARED and have.get(k) != v and "\n" not in v:
+            t.tmux("set-environment", "-g", k, v)
+
+
 def configure():
     """Options, key bindings and hooks of the deck's tmux server.
 
@@ -134,8 +155,8 @@ def main():
             cols, rows = shutil.get_terminal_size((200, 50))
             rows -= 1                                    # status line
         create(cols, rows)
-    for k, v in dotenv.items():                          # a deck that already runs: for windows opened from now on
-        t.tmux("set-environment", "-g", k, v)
+    else:
+        sync_env()
     if a.no_attach:
         return
     os.environ.pop("TMUX", None)                         # allow running inside another tmux

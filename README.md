@@ -52,8 +52,14 @@ If the folder you start `agentdeck` in has a `.env` file, its `KEY=VALUE` lines
 become environment variables of the deck and of every agent, shell and editor it
 starts (API keys for opencode, for example). Comments, `export KEY=...` and quoted
 values are understood; `$VAR` is not expanded. A variable already set in your shell
-wins over the file. Re-attaching from a folder with a `.env` applies it to windows
-opened from then on; programs that already run keep their environment.
+wins over the file.
+
+A deck keeps running when you leave it (`:q`, `Alt-q`), and so does its environment.
+Running `agentdeck` again hands the deck the environment of the shell you run it from –
+a variable you have exported since, such as `EDITOR` in `~/.bashrc`, or a changed `.env`.
+Windows opened from then on have it; programs that already run keep the environment they
+were started with, so restart an agent (close its window, `Enter` on the session) to give
+it the new value.
 
 ## Keys
 
