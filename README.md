@@ -192,9 +192,11 @@ in the left panel).
   keep the beginning and the end. The original session is left as it is, and the
   new one gets its name.
 - Deleting moves Claude Code, Copilot, Cursor and Codex sessions to
-  `~/.local/share/agentdeck/trash/`; `u` moves the last batch back. opencode sessions are deleted from
-  its database in a single transaction (any number takes a fraction of a second)
-  and cannot be restored.
+  `~/.local/share/agentdeck/trash/`; `u` moves the last batch back. opencode sessions cannot
+  be restored: opencode 2 deletes them itself (`opencode session delete`, one at a time),
+  older versions lose them from the database in a single transaction. A session that turns
+  out to be gone already – deleted in the agent itself since the list was read – just
+  leaves the list.
 - With two Codex installations (the snap package keeps its own history under
   `~/snap/codex`), a session is resumed with the `codex` that recorded it; new
   sessions use the first `codex` on `PATH`.
@@ -225,7 +227,7 @@ Where the history comes from:
 | Agent | Store | Resume |
 | --- | --- | --- |
 | Claude Code | `~/.claude/projects/*/*.jsonl` | `claude --resume ID` in the session's folder |
-| opencode | `~/.local/share/opencode/opencode.db` (sub-agent and archived sessions skipped) | `opencode --session ID` |
+| opencode | `~/.local/share/opencode/opencode.db`: `session_v2` of opencode 2, else the older `session` table (sub-agent and archived sessions skipped) | `opencode --session ID` |
 | Copilot CLI | `~/.copilot/session-state/*/` (sessions without messages skipped) | `copilot --resume=ID` |
 | Cursor CLI | `~/.cursor/chats/<md5 of folder>/<id>/store.db` | `cursor-agent --resume ID` |
 | Codex CLI | `sessions/YYYY/MM/DD/rollout-*.jsonl` under `$CODEX_HOME`, `~/.codex` and `~/snap/codex/current` (the snap package keeps its own); sessions without a prompt and sub-agent sessions skipped | `codex resume ID` |

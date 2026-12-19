@@ -266,25 +266,21 @@ def load_opencode():
     if os.path.exists(db):
         con = _ro(db)
         try:
-            seen = set()
-            for tb in ("session_v2", "session"):        # opencode 2 writes session_v2 and leaves
-                cols = {r[1] for r in con.execute("pragma table_info(%s)" % tb)}   # the old table behind
-                if "id" not in cols:
-                    continue
-                where = []
-                if "parent_id" in cols:
-                    where.append("parent_id is null")       # skip sub-agent sessions
-                if "time_archived" in cols:
-                    where.append("time_archived is null")
-                q = "select id,title,directory,time_created,time_updated from " + tb
-                if where:
-                    q += " where " + " and ".join(where)
-                for sid, title, d, tc, tu in con.execute(q):
-                    if sid in seen:                         # the newer table decides what is shown
-                        continue
-                    out.append(Session("opencode", sid, _one_line(title) or "(untitled)", d or "",
-                                       (tu or tc or 0) / 1000.0, (tc or 0) / 1000.0, db))
-                seen = {r[0] for r in con.execute("select id from " + tb)}
+            # opencode 2 moved everything to session_v2 and no longer touches the old table: a
+            # session deleted since is still in there, and must not come back from it
+            tb = "session_v2" if "session_v2" in _tables(con) else "session"
+            cols = {r[1] for r in con.execute("pragma table_info(%s)" % tb)}
+            where = []
+            if "parent_id" in cols:
+                where.append("parent_id is null")       # skip sub-agent sessions
+            if "time_archived" in cols:
+                where.append("time_archived is null")
+            q = "select id,title,directory,time_created,time_updated from " + tb
+            if where:
+                q += " where " + " and ".join(where)
+            for sid, title, d, tc, tu in con.execute(q):
+                out.append(Session("opencode", sid, _one_line(title) or "(untitled)", d or "",
+                                   (tu or tc or 0) / 1000.0, (tc or 0) / 1000.0, db))
         finally:
             con.close()
         return out
@@ -742,7 +738,9 @@ def _opencode_cli_delete(ids):
         try:
             r = subprocess.run([exe, "session", "delete", sid], capture_output=True, text=True,
                                timeout=60, env=env, stdin=subprocess.DEVNULL)
-            return sid, "" if r.returncode == 0 else _one_line(r.stderr or r.stdout or "delete failed", 120)
+            msg = _one_line(r.stderr or r.stdout or "delete failed", 120)
+            # "Session not found": it is gone already, which is what was asked for
+            return sid, "" if r.returncode == 0 or "not found" in msg.lower() else msg
         except Exception as e:
             return sid, str(e)
 
@@ -819,7 +817,7 @@ def delete(s, moves=None):
             done, err = delete_opencode_batch([s.id])
             return (True, "deleted") if s.id in done else (False, err or "delete failed")
         if not s.path or not os.path.exists(s.path):
-            return False, "session files not found"
+            return True, "already gone"         # removed by someone else since the list was read
         moved = [(s.path, _trash(s.path, s.agent))]
         if s.agent == "claude":             # per-session side directory (sub-agents, tool results)
             side = s.path[:-6]
