@@ -1207,9 +1207,9 @@ class Sidebar:
                       (" %d%%" % round(used), colour if used >= 70 else 0)]
             if reset and reset > time.time():
                 left = reset - time.time()
-                parts.append((" ↻%dd" % round(left / 86400) if left >= 2 * 86400 else
-                              " ↻%dh%02d" % (left // 3600, left % 3600 // 60) if left >= 3600 else
-                              " ↻%dm" % (left // 60), dim))
+                parts.append((" ↻ %dd" % round(left / 86400) if left >= 2 * 86400 else
+                              " ↻ %dh%02d" % (left // 3600, left % 3600 // 60) if left >= 3600 else
+                              " ↻ %dm" % (left // 60), dim))
             parts.append(("  ", 0))
         text = u.get("text") or u.get("plan") or ("limit reached" if u.get("warn") and bars else "")
         if text:
