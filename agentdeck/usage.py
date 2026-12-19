@@ -80,7 +80,49 @@ def codex():
     return None
 
 
-def opencode():
+def _ask_opencode():
+    """The limits opencode's own Usage dialog shows (OpenCode Go: 5-hour, weekly, monthly), from
+    its running service: {"data": {"go": {"rolling": {"percent", "resetsAt"}, "weekly", "monthly"}}}"""
+    out = None
+    try:
+        exe = src.find_bin("opencode")
+        r = subprocess.run([exe, "api", "GET", "/api/experimental/usage/limits"], capture_output=True,
+                           text=True, timeout=30, stdin=subprocess.DEVNULL, cwd=src.HOME,
+                           env=dict(os.environ, PATH=os.path.dirname(exe) + os.pathsep + os.environ.get("PATH", "")))
+        go = (json.loads(r.stdout).get("data") or {}).get("go") or {}
+        bars = []
+        for key, label in (("rolling", "5h"), ("weekly", "7d"), ("monthly", "mo")):
+            w = go.get(key)
+            if isinstance(w, dict) and w.get("percent") is not None:
+                bars.append((label, float(w["percent"]), float(w.get("resetsAt") or 0) / 1000.0))
+        if bars:
+            out = {"bars": bars, "text": "", "at": time.time(),
+                   "warn": any((go.get(k) or {}).get("limited") for k in ("rolling", "weekly", "monthly"))}
+    except Exception:
+        pass
+    with _lock:
+        _slow["opencode"] = (time.time(), out)
+
+
+def opencode(every=120):
+    """Its plan's limits, asked from its service in the background every two minutes. Where there
+    are none (an older opencode, no OpenCode Go plan): what the local database says was spent."""
+    if src.find_bin("opencode"):
+        with _lock:
+            asked, out = _slow.get("opencode", (0, None))
+            due = time.time() - asked > every
+            if due:
+                _slow["opencode"] = (time.time(), out)
+        if due:
+            threading.Thread(target=_ask_opencode, daemon=True).start()
+        if out:
+            return out
+        if not asked:
+            return None                     # first time: wait for the answer before falling back
+    return _opencode_spent()
+
+
+def _opencode_spent():
     """opencode knows what it spent, not what is left: the last 24 hours."""
     db = os.path.join(src.opencode_dir(), "opencode.db")
     if not os.path.exists(db):

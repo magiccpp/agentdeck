@@ -1220,7 +1220,7 @@ class Sidebar:
         self.put(y, 1, src.AGENTS[agent]["tag"], self.color.get(agent, 0) | curses.A_BOLD)
         x = 3
         bars = u.get("bars") or []
-        bw = max(3, (w - 4 - len(bars) * 9) // max(1, len(bars))) if bars else 0
+        bw = max(2, (w - 4 - len(bars) * 9) // max(1, len(bars))) if bars else 0
         bw = min(bw, 9)
         for label, used, reset in bars:
             used = max(0.0, min(100.0, used))
@@ -1243,6 +1243,8 @@ class Sidebar:
                     "↻%dh%02d" % (left // 3600, left % 3600 // 60) if left >= 3600 else "↻%dm" % (left // 60)
             if u.get("plan"):
                 text = ("%s %s" % (text, u["plan"])).strip()
+        if u.get("warn") and bars and not u.get("text"):
+            text = "limit!"
         if text and x < w - 3:
             self.put(y, x, clip(text, w - 1 - x), self.color["hot"] if u.get("warn") else dim)
 

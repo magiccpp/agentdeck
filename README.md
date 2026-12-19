@@ -195,7 +195,9 @@ in the left panel).
     the figures and prints nothing. They appear after such a session's first answer. If you
     have a status line of your own in `settings.json`, it is left alone and no figures show.
   - Codex: the limits Codex writes into its session files after every turn.
-  - opencode: what it spent and the tokens it used in the last 24 hours (it does not know a balance).
+  - opencode: the 5-hour, weekly and monthly limits of the OpenCode Go plan, as in its own
+    Usage dialog, asked from its running service every two minutes. Without them (an older
+    opencode, no such plan): what it spent and the tokens it used in the last 24 hours.
   - Perplexity: the plan, and bought credits if there are any, asked from its CLI every ten
     minutes. The allowance of Perplexity for Engineering and its weekly limit are not shown:
     the CLI has no command for them, they are on perplexity.ai/account/usage only.
