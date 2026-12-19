@@ -75,6 +75,23 @@ def clip(s, w):
     return "".join(out) + "…"
 
 
+def cells(s, off, w):
+    """The part of s that starts off terminal cells in and is at most w cells wide."""
+    out, pos, used = [], 0, 0
+    for c in s:
+        cw = width(c)
+        if pos >= off:
+            if used + cw > w:
+                break
+            out.append(c)
+            used += cw
+        pos += cw
+    return "".join(out)
+
+
+SLIDE_WAIT, SLIDE_STEP, SLIDE_END = 1.2, 0.25, 2.0      # seconds: before it moves, per cell, at the end
+
+
 def wrap(s, w, n):
     """Break s into at most n lines of w terminal cells, at spaces where possible."""
     lines, s = [], " ".join(s.split())
@@ -150,6 +167,8 @@ class Sidebar:
         self.undo = []                      # batches of trashed sessions, newest last
         self.handoff = {}                   # placeholder key -> title to give the session once it exists
         self.launched = {}                  # placeholder key -> (agent, cwd, time) of new sessions
+        self.slides = {}                    # place -> (text, time it started to slide)
+        self.sliding = False                # something on screen is sliding: redraw often
 
     # ------------------------------------------------------------ state
 
@@ -163,7 +182,28 @@ class Sidebar:
             pass
 
     def note(self, text, secs=4):
+        over = width(text) - (self.scr.getmaxyx()[1] - 2)
+        if over > 0:                        # too long for the line: stay until it has slid past once
+            secs = max(secs, SLIDE_WAIT + over * SLIDE_STEP + SLIDE_END)
         self.msg, self.msg_until = text, time.time() + secs
+
+    def slide(self, slot, text, w):
+        """Text for a space of w cells. Text that does not fit slides slowly to the left,
+        stops at its end, and starts again. `slot` names the place, so that each restarts
+        when its text changes."""
+        if w <= 0 or width(text) <= w:
+            self.slides.pop(slot, None)
+            return clip(text, w)
+        now = time.time()
+        if self.slides.get(slot, ("",))[0] != text:
+            self.slides[slot] = (text, now)
+        over = width(text) - w
+        t = now - self.slides[slot][1]
+        if t > SLIDE_WAIT + over * SLIDE_STEP + SLIDE_END:
+            self.slides[slot] = (text, now)
+            t = 0
+        self.sliding = True
+        return cells(text, max(0, min(over, int((t - SLIDE_WAIT) / SLIDE_STEP))), w)
 
     def reload(self):
         self.sessions, self.errors = src.load_all()
@@ -487,7 +527,9 @@ class Sidebar:
             self.put(y + i, 0, " " * (w - 1), base)
             if full in self.favs:
                 self.put(y + i, 0, "★", base | (0 if selected else self.color["star"]))
-            self.put(y + i, 2, clip(name + ("/" if is_dir else ""), w - 4 - len(right)),
+            label = name + ("/" if is_dir else "")
+            self.put(y + i, 2, self.slide("row", label, w - 4 - len(right)) if selected
+                     else clip(label, w - 4 - len(right)),
                      base | (0 if selected else curses.A_DIM if gone
                              else self.color["cursor"] | bold if is_dir else 0))
             if right:
@@ -721,6 +763,7 @@ class Sidebar:
         h, w = scr.getmaxyx()
         dim, bold = curses.A_DIM, curses.A_BOLD
         y = 0
+        self.sliding = False
 
         # agent windows
         sb = t.sidebar(self.panes)
@@ -805,7 +848,9 @@ class Sidebar:
                 marked = s.key in self.marked or bool(vr and vr[0] <= idx <= vr[1])
                 if marked:
                     self.put(y + i, 1, "✓", base | (0 if selected else self.color["open"]) | bold)
-                self.put(y + i, 4, clip(s.title, w - 6 - len(right) - 1), base | (bold if marked else 0))
+                room = w - 6 - len(right) - 1
+                self.put(y + i, 4, self.slide("row", s.title, room) if selected else clip(s.title, room),
+                         base | (bold if marked else 0))
                 self.put(y + i, w - 1 - len(right), right,
                          base | (0 if selected else (self.color["open"] if s.key in open_in else dim)))
 
@@ -836,11 +881,11 @@ class Sidebar:
         # prompt / message line
         line, attr = "", bold
         if self.mode == "new_agent":
-            opts = [(src.AGENTS[a]["tag"].lower(), a) for a in src.ORDER if src.find_bin(a)] + [("s", "shell")]
-            for n in (8, 6, 4, 3, 2):               # names as long as the panel has room for
-                line = "New: " + " ".join("%s=%s" % (k, a[:n]) for k, a in opts)
-                if len(line) < w - 1:
-                    break
+            opt = lambda a: "%s=%s" % (src.AGENTS[a]["tag"].lower(), a)
+            missing = [opt(a) for a in src.ORDER if not src.find_bin(a)]
+            line = "New: " + " ".join([opt(a) for a in src.ORDER if src.find_bin(a)] + ["s=shell"])
+            if missing:                     # their keys exist too; say why they do nothing here
+                line += "   (not installed: %s)" % " ".join(missing)
         elif self.mode == "new_dir":
             line = "Folder: " + self.text[-(w - 11):] + "_"
         elif self.mode == "cmd":
@@ -848,7 +893,7 @@ class Sidebar:
         elif self.mode == "rename":
             line = "Name: " + self.text[-(w - 9):] + "_"
         elif self.mode == "pick":
-            line = "All windows busy. Replace 1-4? Esc"
+            line = "All windows are busy. Replace which one? 1-4, Esc cancels"
         elif self.mode == "close":
             line = "Close which window? 1-4 Esc"
         elif self.mode == "list" and self.vis_range():
@@ -861,9 +906,12 @@ class Sidebar:
         elif self.errors:
             line, attr = "! " + "; ".join("%s %s" % kv for kv in self.errors.items()), dim
         else:
-            line, attr = ("⏎ open  - up  m fav  gt sessions" if self.files_tab
-                          else ":h help  / search  a new  dd del"), dim
-        self.put(h - 1, 0, " " + line, attr)
+            line, attr = ("⏎ open  - up  m favourite  a new session  / filter  gt sessions  :h help"
+                          if self.files_tab else
+                          ":h help  / search  a new  dd delete  r rename  m star  "
+                          "c o p U x continue in another agent  gt files"), dim
+        typed = self.mode in ("new_dir", "cmd", "rename")       # these follow what is typed instead
+        self.put(h - 1, 0, " " + (line if typed else self.slide("foot", line, w - 2)), attr)
         showcmd = self.count + {"\x17": "^W", "dg": "dg"}.get(self.op, self.op)
         if showcmd and self.mode == "list":                 # pending count / operator, like vim's showcmd
             self.put(h - 1, max(0, w - 2 - len(showcmd)), showcmd, bold)
@@ -1165,8 +1213,10 @@ class Sidebar:
         self.poll()
         self.reload()
         stamp = code_stamp()
+        polled = time.time()
         while True:
             self.draw()
+            self.scr.timeout(int(SLIDE_STEP * 1000) if self.sliding else 1000)
             try:
                 ch = self.scr.get_wch()
             except curses.error:
@@ -1175,6 +1225,9 @@ class Sidebar:
                 ch = "q"
             if ch == curses.KEY_RESIZE:
                 continue
+            if ch is None and time.time() - polled < 0.9:
+                continue                             # only a step of sliding text
+            polled = time.time()
             if ch is not None:
                 self.on_key(ch)
             elif self.mode == "list" and not (self.op or self.launched or self.marked or self.visual):
