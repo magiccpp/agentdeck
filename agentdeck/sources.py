@@ -119,9 +119,12 @@ def _bins(agent):
 
 def find_bin(agent):
     """Absolute path of the agent's CLI, or None if it is not installed."""
-    if agent not in _bin_cache:
-        _bin_cache[agent] = next(iter(_bins(agent)), None)
-    return _bin_cache[agent]
+    exe, at = _bin_cache.get(agent, (None, 0.0))
+    # look again now and then: an agent installed (or removed) while the deck runs is noticed
+    if time.time() - at > (60 if exe else 5) or (exe and not os.path.isfile(exe)):
+        exe = next(iter(_bins(agent)), None)
+        _bin_cache[agent] = (exe, time.time())
+    return exe
 
 
 def _codex_bin(path):
