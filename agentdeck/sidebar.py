@@ -1208,7 +1208,11 @@ class Sidebar:
         active = {(p.key.split(":")[1] if p.key.startswith("new:") else p.key.split(":")[0])
                   for p in self.panes if p.key}
         self.usage = [(a, u) for a in src.ORDER if a in active for u in [usage.usage(a)] if u]
-        self.usage_at = time.time()
+        # an agent that is asked in the background has no answer the first time: look again soon
+        waiting = any(a in usage.READERS and a not in dict(self.usage) for a in active)
+        self.usage_at = time.time() - (24 if waiting and time.time() - getattr(self, "usage_new", 0) < 60 else 0)
+        if active != getattr(self, "usage_for", None):
+            self.usage_for, self.usage_new, self.usage_at = active, time.time(), time.time() - 24
 
     def draw_usage(self, y, w, agent, u):
         """One line: the agent's letter, then a bar per limit ("5h ███░░░░ 42%") or what it says."""
@@ -1217,7 +1221,7 @@ class Sidebar:
         x = 3
         bars = u.get("bars") or []
         bw = max(3, (w - 4 - len(bars) * 9) // max(1, len(bars))) if bars else 0
-        bw = min(bw, 10)
+        bw = min(bw, 9)
         for label, used, reset in bars:
             used = max(0.0, min(100.0, used))
             full = int(round(bw * used / 100.0))
@@ -1235,7 +1239,10 @@ class Sidebar:
             reset = bars[0][2]
             if reset and reset > time.time():
                 left = reset - time.time()
-                text = "↻%dh%02d" % (left // 3600, left % 3600 // 60) if left >= 3600 else "↻%dm" % (left // 60)
+                text = "↻%dd" % round(left / 86400) if left >= 2 * 86400 else \
+                    "↻%dh%02d" % (left // 3600, left % 3600 // 60) if left >= 3600 else "↻%dm" % (left // 60)
+            if u.get("plan"):
+                text = ("%s %s" % (text, u["plan"])).strip()
         if text and x < w - 3:
             self.put(y, x, clip(text, w - 1 - x), self.color["hot"] if u.get("warn") else dim)
 

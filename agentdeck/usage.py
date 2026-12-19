@@ -134,7 +134,39 @@ def perplexity(every=600):
     return out or {"bars": [], "text": "asking…", "at": 0}
 
 
-READERS = {"claude": claude, "codex": codex, "opencode": opencode, "perplexity": perplexity}
+def _ask_cursor():
+    """`cursor-agent usage --json`: {"plan": "Free", "usedPercent": 2.0, "resetsAt": "...Z", ...}"""
+    out = None
+    try:
+        r = subprocess.run([src.find_bin("cursor"), "usage", "--json"], capture_output=True, text=True,
+                           timeout=40, stdin=subprocess.DEVNULL)
+        d = json.loads(r.stdout)
+        if d.get("usedPercent") is not None:
+            out = {"bars": [("plan", float(d["usedPercent"]), src._iso(d.get("resetsAt")))],
+                   "text": "", "plan": d.get("plan") or "", "at": time.time()}
+        elif d.get("plan"):
+            out = {"bars": [], "text": str(d["plan"]), "at": time.time()}
+    except Exception:
+        pass
+    with _lock:
+        _slow["cursor"] = (time.time(), out or (_slow.get("cursor") or (0, None))[1])
+
+
+def cursor(every=300):
+    """Asked from its CLI (which asks its service): in the background, every five minutes."""
+    if not src.find_bin("cursor"):
+        return None
+    with _lock:
+        asked, out = _slow.get("cursor", (0, None))
+        due = time.time() - asked > every
+        if due:
+            _slow["cursor"] = (time.time(), out)
+    if due:
+        threading.Thread(target=_ask_cursor, daemon=True).start()
+    return out          # nothing until it has answered: not signed in, or an older CLI without `usage`
+
+
+READERS = {"claude": claude, "codex": codex, "opencode": opencode, "perplexity": perplexity, "cursor": cursor}
 
 
 def usage(agent):

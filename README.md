@@ -199,7 +199,9 @@ in the left panel).
   - Perplexity: the plan, and bought credits if there are any, asked from its CLI every ten
     minutes. The allowance of Perplexity for Engineering and its weekly limit are not shown:
     the CLI has no command for them, they are on perplexity.ai/account/usage only.
-  - Cursor, Copilot and Copilot 365 keep nothing of the kind on this computer.
+  - Cursor: how much of the plan's period is used and when it starts again, asked from
+    `cursor-agent usage` every five minutes (needs a signed-in CLI).
+  - Copilot and Copilot 365 keep nothing of the kind on this computer.
 - Folders are agentdeck's own way to group sessions, kept in `state.json`; the agents know
   nothing of them and no file moves. They are rows at the top of the list, open or collapsed
   (remembered). A session is in one folder or in none. A search (`/`) looks through every
