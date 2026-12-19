@@ -208,6 +208,10 @@ in the left panel).
   nothing of them and no file moves. They are rows at the top of the list, open or collapsed
   (remembered). A session is in one folder or in none. A search (`/`) looks through every
   folder and lists the hits flat; the line above the title says which folder a hit is in.
+- Perplexity's side chats are not listed. Only the account's own session list tells them from
+  sessions, so agentdeck asks for it (`perplexity computer session list`) in the background
+  every five minutes; a new side chat can show for a few seconds until the next answer, and
+  without a connection everything with a transcript is listed. Titles come from that list too.
 - Deleting a Perplexity session moves this computer's transcript to the trash (`u` brings it
   back) and takes it off the list. The session itself stays on Perplexity's servers; remove it
   there with `perplexity computer session delete ID`.

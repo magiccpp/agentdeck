@@ -520,6 +520,45 @@ def _px_parse(path):
     return {"id": sid, "cwd": cwd, "title": _one_line(prompt), "created": created, "empty": not prompt}
 
 
+_px_asking = [0.0]
+
+
+def _px_ask(path):
+    """Keep the account's own session list. It is the only thing that tells a session from a side
+    chat: a side chat has a transcript here like any session, but the account does not list it."""
+    try:
+        exe = find_bin("perplexity")
+        r = subprocess.run([exe, "computer", "session", "list", "--all", "--include-incognito", "--limit", "50",
+                            "--json"], capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL, cwd=HOME)
+        d = json.loads(r.stdout)
+        tasks = [t for t in d.get("tasks") or [] if t.get("id")]
+        ent = {"at": time.time(), "ids": {t["id"]: t.get("title") or "" for t in tasks},
+               "complete": not d.get("next_cursor"),
+               "oldest": min([_iso(t.get("updated_at")) or 0 for t in tasks] or [0])}
+        tmp = "%s.%d" % (path, os.getpid())
+        json.dump(ent, open(tmp, "w"))
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _px_listed(newest):
+    """The account's session list as last asked; asked again in the background every five minutes,
+    and sooner while there is a session it has not seen yet."""
+    path = os.path.join(data_dir(), "perplexity-listed.json")
+    try:
+        ent = json.load(open(path))
+    except Exception:
+        ent = None
+    age = time.time() - (ent["at"] if ent else 0)
+    if (age > 300 or (ent and newest > ent["at"] and age > 20)) and time.time() - _px_asking[0] > 20 \
+            and find_bin("perplexity"):
+        import threading
+        _px_asking[0] = time.time()
+        threading.Thread(target=_px_ask, args=(path,), daemon=True).start()
+    return ent
+
+
 def load_perplexity():
     out, titles = [], {}
     run = os.path.join(perplexity_dir(), "runtime", "*")
@@ -530,11 +569,19 @@ def load_perplexity():
                 titles[d["sessionId"]] = d["title"]
         except Exception:
             pass
-    for path, st, ent in _cached("perplexity-cache-2.json", glob.glob(os.path.join(run, "transcripts", "*.jsonl")),
-                                 _px_parse):
-        if not ent["empty"]:
-            out.append(Session("perplexity", ent["id"], _one_line(titles.get(ent["id"]) or ent["title"]),
-                               ent["cwd"], st.st_mtime, ent["created"] or st.st_mtime, path))
+    found = [x for x in _cached("perplexity-cache-2.json", glob.glob(os.path.join(run, "transcripts", "*.jsonl")),
+                                _px_parse) if not x[2]["empty"]]
+    listed = _px_listed(max([x[2]["created"] or x[1].st_mtime for x in found] or [0]))
+    for path, st, ent in found:
+        if listed and ent["id"] not in listed["ids"]:
+            born = ent["created"] or st.st_mtime
+            # not on the account's list, which was asked after it began and reaches back that far
+            if listed["at"] > born + 20 and (listed["complete"] or born > listed["oldest"]):
+                continue                    # a side chat
+        if listed and listed["ids"].get(ent["id"]):
+            titles.setdefault(ent["id"], listed["ids"][ent["id"]])
+        out.append(Session("perplexity", ent["id"], _one_line(titles.get(ent["id"]) or ent["title"]),
+                           ent["cwd"], st.st_mtime, ent["created"] or st.st_mtime, path))
     return out
 
 
