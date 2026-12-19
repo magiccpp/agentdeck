@@ -6,6 +6,7 @@ agent is still running when the layout shrinks, or that the user hid (@adeck_hid
 is parked in a hidden tmux window, not killed.
 """
 import fcntl
+import json
 import os
 import shlex
 import subprocess
@@ -195,11 +196,30 @@ def apply_layout(n=None, extra=0):
 
 # ---------------------------------------------------------------- slots
 
+def agent_env(argv):
+    """Variable assignments to start an agent with ("" or "NAME=value ").
+
+    opencode 2 shows its own tab bar of sessions; a deck window holds one session and the
+    left panel is the list, so it is switched off here and nowhere else."""
+    if os.path.basename(argv[0]) != "opencode":
+        return ""
+    try:
+        conf = json.loads(os.environ.get("OPENCODE_CLI_CONFIG_CONTENT") or "{}")
+    except ValueError:
+        conf = {}
+    if not isinstance(conf, dict):
+        conf = {}
+    tabs = conf.get("tabs") if isinstance(conf.get("tabs"), dict) else {}
+    conf["tabs"] = dict(tabs, mode="off")
+    conf["tabs"].pop("enabled", None)
+    return "OPENCODE_CLI_CONFIG_CONTENT=%s " % shlex.quote(json.dumps(conf))
+
+
 def run_in_slot(pane_id, argv, cwd, key, label):
     """Replace whatever runs in a slot with an agent; it falls back to idle on exit."""
     exe_dir = os.path.dirname(argv[0])
-    cmd = "PATH=%s:\"$PATH\" %s; exec %s" % (
-        shlex.quote(exe_dir), " ".join(shlex.quote(a) for a in argv), idle_cmd() + ' "$?"')
+    cmd = "PATH=%s:\"$PATH\" %s%s; exec %s" % (
+        shlex.quote(exe_dir), agent_env(argv), " ".join(shlex.quote(a) for a in argv), idle_cmd() + ' "$?"')
     tmux("respawn-pane", "-k", "-t", pane_id, "-c", cwd, cmd)
     for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", cwd)):
         tmux("set-option", "-p", "-t", pane_id, opt, val)

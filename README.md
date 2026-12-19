@@ -173,6 +173,9 @@ in the left panel).
   and vim are never closed. `:autoclose 90` changes the time, `:autoclose off`
   turns it off (kept in `state.json`); `AGENTDECK_AUTOCLOSE` overrides both.
 - `Enter` in the empty window opens a plain shell.
+- opencode 2 has a tab bar of its own for several sessions. In a deck window it is switched
+  off (`tabs.mode` through `OPENCODE_CLI_CONFIG_CONTENT`, for that window only): a window holds
+  one session and the left panel is the list. opencode started outside agentdeck is not changed.
 - Switching agents (`c` `o`, `:switch cursor` …) does not convert one tool's history
   into another's format. The conversation so far is written as markdown to
   `.agentdeck/handoff-<agent>-<id>.md` in the session's folder (the folder ignores
