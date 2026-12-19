@@ -189,7 +189,8 @@ in the left panel).
   one session and the left panel is the list. opencode started outside agentdeck is not changed.
 - The bottom of the left panel shows the usage of the agents that have a window, one line
   each, refreshed every half minute: a bar per limit (`5h ████░░░░░ 41%`, green, yellow from
-  70 %, red from 90 %) and when the first one starts again, or what the agent knows instead.
+  70 %, red from 90 %) and when it starts again (`↻1h44`), or what the agent knows instead. A line that is
+  too long for the panel rolls, like a long title, so every limit comes into view.
   - Claude Code: the 5-hour and 7-day limits of the account. Claude Code gives them to its
     status line command, so sessions started from the deck get one (`--settings`) that keeps
     the figures and prints nothing. They appear after such a session's first answer. If you

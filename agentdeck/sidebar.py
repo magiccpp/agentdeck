@@ -1,5 +1,6 @@
 """The left panel: browse, star, delete, resume and start agent sessions."""
 import curses
+import itertools
 import json
 import os
 import re
@@ -223,6 +224,10 @@ class Sidebar:
         if w <= 0 or width(text) <= w:
             self.slides.pop(slot, None)
             return clip(text, w)
+        return cells(text, self.slide_off(slot, text, w), w)
+
+    def slide_off(self, slot, text, w):
+        """How many cells a text that is too long for w cells has moved to the left by now."""
         now = time.time()
         if self.slides.get(slot, ("",))[0] != text:
             self.slides[slot] = (text, now)
@@ -232,7 +237,7 @@ class Sidebar:
             self.slides[slot] = (text, now)
             t = 0
         self.sliding = True
-        return cells(text, max(0, min(over, int((t - SLIDE_WAIT) / SLIDE_STEP))), w)
+        return max(0, min(over, int((t - SLIDE_WAIT) / SLIDE_STEP)))
 
     def reload(self):
         self.sessions, self.errors = src.load_all()
@@ -1215,38 +1220,44 @@ class Sidebar:
             self.usage_for, self.usage_new, self.usage_at = active, time.time(), time.time() - 24
 
     def draw_usage(self, y, w, agent, u):
-        """One line: the agent's letter, then a bar per limit ("5h ███░░░░ 42%") or what it says."""
+        """One line: the agent's letter, then a bar per limit ("5h ███░░░░ 42%") and when it starts
+        again, or what the agent says. A line that is too long for the panel rolls, like a title."""
         dim = curses.A_DIM
         self.put(y, 1, src.AGENTS[agent]["tag"], self.color.get(agent, 0) | curses.A_BOLD)
-        x = 3
         bars = u.get("bars") or []
-        bw = max(2, (w - 4 - len(bars) * 9) // max(1, len(bars))) if bars else 0
-        bw = min(bw, 9)
+        room = max(1, w - 4)
+        parts = []                          # (text, attribute)
+        bw = 8
         for label, used, reset in bars:
             used = max(0.0, min(100.0, used))
             full = int(round(bw * used / 100.0))
             colour = self.color["open"] if used < 70 else self.color["star"] if used < 90 else self.color["hot"]
-            self.put(y, x, label, dim)
-            x += len(label) + 1
-            self.put(y, x, "█" * full, colour)
-            self.put(y, x + full, "░" * (bw - full), dim)
-            x += bw + 1
-            pct = "%d%%" % round(used)
-            self.put(y, x, pct, colour if used >= 70 else 0)
-            x += len(pct) + 1
-        text = u.get("text") or ""
-        if bars and not text:               # room left: when the first limit starts again
-            reset = bars[0][2]
+            parts += [(label + " ", dim), ("█" * full, colour), ("░" * (bw - full), dim),
+                      (" %d%%" % round(used), colour if used >= 70 else 0)]
             if reset and reset > time.time():
                 left = reset - time.time()
-                text = "↻%dd" % round(left / 86400) if left >= 2 * 86400 else \
-                    "↻%dh%02d" % (left // 3600, left % 3600 // 60) if left >= 3600 else "↻%dm" % (left // 60)
-            if u.get("plan"):
-                text = ("%s %s" % (text, u["plan"])).strip()
-        if u.get("warn") and bars and not u.get("text"):
-            text = "limit!"
-        if text and x < w - 3:
-            self.put(y, x, clip(text, w - 1 - x), self.color["hot"] if u.get("warn") else dim)
+                parts.append((" ↻%dd" % round(left / 86400) if left >= 2 * 86400 else
+                              " ↻%dh%02d" % (left // 3600, left % 3600 // 60) if left >= 3600 else
+                              " ↻%dm" % (left // 60), dim))
+            parts.append(("  ", 0))
+        text = u.get("text") or u.get("plan") or ("limit reached" if u.get("warn") and bars else "")
+        if text:
+            parts.append((text, self.color["hot"] if u.get("warn") else dim))
+        line = [(ch, a) for t, a in parts for ch in t]
+        while line and line[-1][0] == " ":
+            line.pop()
+        # the same pace and pauses as the titles
+        plain = "".join(ch for ch, _ in line)
+        if len(plain) > room:
+            start = self.slide_off("usage:" + agent, re.sub(r"\d", "0", plain), room)   # a figure that
+        else:                                                                           # changes does not restart it
+            start = 0
+            self.slides.pop("usage:" + agent, None)
+        x = 3
+        for k, grp in itertools.groupby(line[start:start + room], key=lambda c: c[1]):
+            t = "".join(ch for ch, _ in grp)
+            self.put(y, x, t, k)
+            x += len(t)
 
     def draw_popup(self, w):
         """A box over the list: the folders to move to. The window is one curses screen, so a
