@@ -84,10 +84,13 @@ Sessions
 | `Enter` | resume the session in a free window (jumps to it if already open) |
 | `a` or `:new [agent] [folder]` | add a new session: pick the agent, then the folder (`Tab` completes) |
 | `:term [folder]` (`:sh`), or `a` then `s` | plain command line in a free window, in the given folder or the selected session's |
-| `a` then `l`, or `:new perplexity [folder]` | [Perplexity's coding agent](https://github.com/perplexityai/perplexity) (`perplexity`, not the `pplx` search tool) in a free window. Other sessions can be continued in it (`c` `l`). Its own sessions are kept on Perplexity's servers and are not in the list yet: resume one inside it with `/sessions`, or `perplexity --resume last` in the folder |
+| `a` then `l`, or `:new perplexity [folder]` | [Perplexity's coding agent](https://github.com/perplexityai/perplexity) (`perplexity`, not the `pplx` search tool) in a free window. Other sessions can be continued in it (`c` `l`). Its sessions are listed with an `L`: the ones this computer has a transcript of |
 | `a` then `m`, or `:new m365` | Microsoft 365 Copilot chat ([copilot-tui](https://github.com/magiccpp/copilot365-tui)) in a free window, if `copilot-tui` is installed. It is a chat, not a coding agent: no folder is asked for, no session can be continued *in* it (`c` on a chat hands it to a coding agent), and it is never closed for being idle. Its chats are listed with an `M` – only the ones kept on this computer, see [below](#copilot-365-chats) |
 | `r` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
 | `m` | star / unstar – starred sessions stay on top |
+| `t`, or `:mv [folder]` | move the session – or the selected ones (`Space`, `V`) – to a folder of your own: type its name (`Tab` goes through the existing ones), a new name makes the folder, no name takes the session out of its folder |
+| `Enter` on a folder, `-` or `Esc` inside | open the folder, go back to the top level |
+| `:mkdir name`, `:rmdir [name]`, `r` on a folder | make an empty folder, remove one (its sessions are back at the top level, nothing is deleted), rename it. `dd` removes a folder only when it is empty |
 | `c` then `c` `o` `p` `u` `x` `l`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot, Cursor, Codex or Perplexity. `c` only asks which agent; nothing starts until the second key, and `Esc` or any other key cancels – see below |
 | `yy` | yank the shell command that resumes the session (tmux buffer + clipboard) |
 
@@ -184,6 +187,13 @@ in the left panel).
 - opencode 2 has a tab bar of its own for several sessions. In a deck window it is switched
   off (`tabs.mode` through `OPENCODE_CLI_CONFIG_CONTENT`, for that window only): a window holds
   one session and the left panel is the list. opencode started outside agentdeck is not changed.
+- Folders are agentdeck's own way to group sessions, kept in `state.json`; the agents know
+  nothing of them and no file moves. They are rows at the top of the list. A session is in one
+  folder or in none; the top level shows the ones in none. A search (`/`) from the top level
+  looks through every folder, and the line above the title says which folder a hit is in.
+- Deleting a Perplexity session moves this computer's transcript to the trash (`u` brings it
+  back) and takes it off the list. The session itself stays on Perplexity's servers; remove it
+  there with `perplexity computer session delete ID`.
 - Switching agents (`c` `o`, `:switch cursor` …) does not convert one tool's history
   into another's format. The conversation so far is written as markdown to
   `.agentdeck/handoff-<agent>-<id>.md` in the session's folder (the folder ignores
@@ -232,6 +242,7 @@ Where the history comes from:
 | Copilot CLI | `~/.copilot/session-state/*/` (sessions without messages skipped) | `copilot --resume=ID` |
 | Cursor CLI | `~/.cursor/chats/<md5 of folder>/<id>/store.db` | `cursor-agent --resume ID` |
 | Codex CLI | `sessions/YYYY/MM/DD/rollout-*.jsonl` under `$CODEX_HOME`, `~/.codex` and `~/snap/codex/current` (the snap package keeps its own); sessions without a prompt and sub-agent sessions skipped | `codex resume ID` |
+| Perplexity | `runtime/*/transcripts/<id>.jsonl` under `~/.perplexity/computer` (`$PPLX_HOME` in place of the home folder) | `perplexity --resume ID` |
 | Copilot 365 | `chats/*.jsonl` under `$COPILOT_TUI_HOME` or `~/.local/state/copilot-tui` (chats without a message skipped) | `copilot-tui run --resume ID` |
 
 `AGENTDECK_TAB=sidebar` (set when the deck is first started) gives Tab back to the

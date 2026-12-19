@@ -26,8 +26,7 @@ AGENTS = {
     "cursor":   {"name": "Cursor CLI",  "tag": "U", "bins": ["cursor-agent", "agent"]},
     "codex":    {"name": "Codex CLI",   "tag": "X", "bins": ["codex"]},
     # Perplexity's coding agent (github.com/perplexityai/perplexity; not the pplx search tool). Its
-    # sessions live on Perplexity's servers: it can be started and handed a session here, but there
-    # is no history of it to list yet.
+    # sessions live on Perplexity's servers; listed are the ones this computer has a transcript of.
     "perplexity": {"name": "Perplexity", "tag": "L", "bins": ["perplexity"]},
     # copilot-tui (github.com/magiccpp/copilot365-tui): a chat with Microsoft 365 Copilot, not a
     # coding agent. It has no folder, and a session cannot be continued *in* it.
@@ -74,6 +73,11 @@ def m365_dir():
     """Where copilot-tui keeps its state (its own rule: COPILOT_TUI_HOME, else XDG state)."""
     return os.environ.get("COPILOT_TUI_HOME") and os.path.expanduser(os.environ["COPILOT_TUI_HOME"]) \
         or os.path.join(_xdg("XDG_STATE_HOME", ".local/state"), "copilot-tui")
+
+
+def perplexity_dir():
+    """<home>/.perplexity/computer; PPLX_HOME stands in for the home folder, as in the CLI."""
+    return os.path.join(os.environ.get("PPLX_HOME") or HOME, ".perplexity", "computer")
 
 
 def cursor_dir():
@@ -484,6 +488,77 @@ def load_codex():
     return out
 
 
+# ---------------------------------------------------------------- Perplexity
+#
+# runtime/<environment>/transcripts/<task id>.jsonl is the CLI's own copy of a session ("task"):
+#   {"type": "session", "task": id, "folder": cwd, "ts": ...}
+#   {"type": "item", "item": {"id": ..., "kind": "user_message", "text": ...}}
+#   {"type": "item", "item": {"kind": "answer_markdown", "markdown": ...}}     (rewritten as it grows)
+#   {"type": "item", "item": {"kind": "step", "title": ..., "tool_name": ...}, "detail": [...]}
+# runtime/<environment>/sessions/<pid>.json of a running CLI has the title Perplexity gave it.
+
+def _px_lines(path):
+    with open(path, errors="replace") as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(d, dict):
+                yield d
+
+
+def _px_parse(path):
+    sid, cwd, prompt, created = os.path.basename(path)[:-6], "", "", 0.0
+    for d in _px_lines(path):
+        item = d.get("item") if isinstance(d.get("item"), dict) else {}
+        if d.get("type") == "session":
+            sid, cwd, created = d.get("task") or sid, d.get("folder") or "", _iso(re.sub(r"(\.\d{6})\d+", r"\1", str(d.get("ts") or "")))
+        elif item.get("kind") == "user_message" and str(item.get("text") or "").strip():
+            prompt = item["text"]
+            break
+    return {"id": sid, "cwd": cwd, "title": _one_line(prompt), "created": created, "empty": not prompt}
+
+
+def load_perplexity():
+    out, titles = [], {}
+    run = os.path.join(perplexity_dir(), "runtime", "*")
+    for path in glob.glob(os.path.join(run, "sessions", "*.json")):
+        try:
+            d = json.load(open(path))
+            if d.get("sessionId") and d.get("title"):
+                titles[d["sessionId"]] = d["title"]
+        except Exception:
+            pass
+    for path, st, ent in _cached("perplexity-cache-2.json", glob.glob(os.path.join(run, "transcripts", "*.jsonl")),
+                                 _px_parse):
+        if not ent["empty"]:
+            out.append(Session("perplexity", ent["id"], _one_line(titles.get(ent["id"]) or ent["title"]),
+                               ent["cwd"], st.st_mtime, ent["created"] or st.st_mtime, path))
+    return out
+
+
+def _transcript_perplexity(s):
+    order, items = [], {}                   # an item is written again whenever it changes: the last one counts
+    for d in _px_lines(s.path):
+        item = d.get("item") if isinstance(d.get("item"), dict) else None
+        if d.get("type") == "item" and item and item.get("id"):
+            if item["id"] not in items:
+                order.append(item["id"])
+            items[item["id"]] = (item, d.get("detail") or [])
+    for iid in order:
+        item, detail = items[iid]
+        kind = item.get("kind")
+        if kind == "user_message":
+            yield "user", str(item.get("text") or "")
+        elif kind == "answer_markdown":
+            yield "assistant", str(item.get("markdown") or "")
+        elif kind == "step":
+            what = " ".join(str(x.get("text") or "") for x in detail if isinstance(x, dict))
+            yield "assistant", "[tool %s: %s]" % (item.get("tool_name") or "?",
+                                                  _short(what or item.get("title") or "", 300))
+
+
 # ---------------------------------------------------------------- Copilot 365 (copilot-tui)
 #
 # Only chats held on this computer are listed: copilot-tui writes one file per chat to
@@ -676,7 +751,8 @@ def transcript(s):
     """[(role, text)] of a session: what was said, with tool calls reduced to one line each."""
     fn = {"claude": _transcript_claude, "opencode": _transcript_opencode,
           "copilot": _transcript_copilot, "cursor": _transcript_cursor,
-          "codex": _transcript_codex, "m365": _transcript_m365}[s.agent]
+          "codex": _transcript_codex, "m365": _transcript_m365,
+          "perplexity": _transcript_perplexity}[s.agent]
     out = []
     for role, text in fn(s):
         text = text.strip()
@@ -731,7 +807,7 @@ def load_all():
     """All sessions plus a dict of per-agent error strings."""
     sessions, errors = [], {}
     for agent, fn in (("claude", load_claude), ("opencode", load_opencode), ("copilot", load_copilot),
-                      ("codex", load_codex), ("m365", load_m365)):
+                      ("codex", load_codex), ("perplexity", load_perplexity), ("m365", load_m365)):
         try:
             sessions += fn()
         except Exception as e:           # one broken store must not hide the others

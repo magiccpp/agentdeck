@@ -31,6 +31,10 @@ HELP = [
     "u          undo delete (not opencode)",
     "r          rename",
     "m          star (keep on top)",
+    "t          move to a folder (Tab completes,",
+    "           new name makes one, empty = out)",
+    "Enter  -   open a folder, leave it",
+    ":mv name  :mkdir name  :rmdir name",
     "c          continue the session in another",
     "  agent: asks which one, Esc cancels",
     "/ ?  n N   search, next, previous",
@@ -153,6 +157,8 @@ class Sidebar:
         self.starred = set(self.state.get("starred", []))
         self.marked = set()                 # keys selected with Space
         self.titles = self.state.get("titles", {})      # our own names, by session key
+        self.folders = self.state.get("folders", {})    # our own folders: name -> session keys
+        self.folder = None                  # the folder that is open; None = the top level
         self.sessions, self.errors = [], {}
         self.view = []
         self.sel = self.top = 0
@@ -191,6 +197,7 @@ class Sidebar:
     def save(self):
         self.state["starred"] = sorted(self.starred)
         self.state["titles"] = self.titles
+        self.state["folders"] = self.folders
         self.state["fav_paths"] = sorted(self.favs)
         try:
             json.dump(self.state, open(self.state_file, "w"), indent=1)
@@ -237,12 +244,102 @@ class Sidebar:
              if (not self.agent_filter or s.agent == self.agent_filter)
              and (not q or q in s.title.lower() or q in s.cwd.lower())]
         v.sort(key=lambda s: (s.key not in self.starred, -s.updated))
+        if self.folder not in self.folders:
+            self.folder = None
+        home = self.folder_of()
+        if self.folder:                     # inside a folder: what was put there
+            v = [s for s in v if home.get(s.key) == self.folder]
+        elif not q:                         # top level: the folders, then what is in none of them
+            newest = {}                     # (a search looks through everything instead)
+            for s in self.sessions:
+                f = home.get(s.key)
+                if f:
+                    newest[f] = max(newest.get(f, 0), s.updated)
+            v = [src.Session("folder", name, name, "", newest.get(name, 0), 0, "")
+                 for name in sorted(self.folders, key=str.lower)] + [s for s in v if s.key not in home]
         self.view = v
-        self.marked &= {s.key for s in v}   # a selection never covers rows that are not shown
+        self.marked &= {s.key for s in v if s.agent != "folder"}   # never rows that are not shown
         self.sel = next((i for i, s in enumerate(v) if s.key == keep), min(self.sel, max(0, len(v) - 1)))
 
     def current(self):
         return self.view[self.sel] if 0 <= self.sel < len(self.view) else None
+
+    # ------------------------------------------------------------ folders
+    # Our own grouping, kept in state.json; the agents know nothing of it. A folder is a row of the
+    # top level (agent "folder"): Enter goes in, - comes back. A session is in one folder or in none.
+
+    def folder_of(self):
+        """{session key: folder name}"""
+        return {k: name for name, keys in self.folders.items() for k in keys}
+
+    def enter_folder(self, name):
+        keep = self.folder
+        self.folder, self.visual = name, None
+        self.marked.clear()
+        self.sel = self.top = 0
+        self.refilter()
+        if name is None and keep:           # back at the top: stay on the folder that was open
+            self.sel = next((i for i, s in enumerate(self.view) if s.key == "folder:" + keep), 0)
+
+    def targets(self, lo=None, hi=None):
+        """The sessions a command is about: a range, the visual or marked rows, else the current one."""
+        vr = (lo, hi) if lo is not None else self.vis_range()
+        if vr:
+            rows = self.view[max(0, vr[0]):vr[1] + 1]
+        elif self.marked:
+            rows = [s for s in self.view if s.key in self.marked]
+        else:
+            rows = [self.current()] if self.current() else []
+        return [s for s in rows if s.agent != "folder"]
+
+    def move_to(self, name, rows):
+        """Put sessions into a folder (made if it is new); an empty name takes them out of theirs."""
+        name = " ".join(name.split())
+        if not rows:
+            return self.note("no session to move")
+        keys = {s.key for s in rows}
+        for members in self.folders.values():
+            members[:] = [k for k in members if k not in keys]
+        if name:
+            self.folders.setdefault(name, []).extend(s.key for s in rows)
+        self.save()
+        self.marked.clear()
+        self.visual = None
+        self.refilter()
+        n = "%d session%s" % (len(rows), "" if len(rows) == 1 else "s")
+        self.note("%s moved to %s" % (n, name) if name else "%s moved out to the top level" % n, 5)
+
+    def make_folder(self, name):
+        name = " ".join(name.split())
+        if not name:
+            return self.note("a folder needs a name")
+        if name in self.folders:
+            return self.note("folder exists: " + name)
+        self.folders[name] = []
+        self.save()
+        self.refilter()
+        self.sel = next((i for i, s in enumerate(self.view) if s.key == "folder:" + name), self.sel)
+
+    def remove_folder(self, name):
+        """The folder goes; the sessions in it are back at the top level. Nothing is deleted."""
+        if name not in self.folders:
+            return self.note("no such folder: " + name)
+        n = len([s for s in self.sessions if self.folder_of().get(s.key) == name])
+        del self.folders[name]
+        self.save()
+        self.refilter()
+        self.note("folder %s removed%s" % (name, ", %d session%s back at the top level" % (
+            n, "" if n == 1 else "s") if n else ""), 6)
+
+    def complete_folder(self):
+        """Tab in the move prompt: the folder that starts with what was typed; again for the next one."""
+        typed, shown = getattr(self, "comp", ("", ""))
+        if self.text != shown:              # something was typed since: start over from it
+            typed = self.text
+        names = sorted((f for f in self.folders if f.lower().startswith(typed.lower())), key=str.lower)
+        if names:
+            self.text = names[(names.index(self.text) + 1) % len(names)] if self.text in names else names[0]
+        self.comp = (typed, self.text)
 
     def poll(self):
         self.panes = t.panes()
@@ -366,6 +463,8 @@ class Sidebar:
         self.panes = t.panes()
 
     def open_session(self, s):
+        if s.agent == "folder":
+            return self.enter_folder(s.id)
         for p in self.panes:
             if p.key == s.key:              # already running: just go there
                 t.focus(p.slot)
@@ -415,7 +514,7 @@ class Sidebar:
 
     def toggle_star(self):
         s = self.current()
-        if s:
+        if s and s.agent != "folder":
             self.starred.symmetric_difference_update({s.key})
             self.save()
             self.refilter()
@@ -424,6 +523,15 @@ class Sidebar:
         """Give the session our own name; an empty name restores the agent's title."""
         s = self.current()
         name = " ".join(name.split())
+        if s.agent == "folder":             # a folder is renamed in place, its sessions stay in it
+            if name and name != s.id and name not in self.folders:
+                self.folders = {(name if k == s.id else k): v for k, v in self.folders.items()}
+                self.save()
+                self.refilter()
+                self.sel = next((i for i, v in enumerate(self.view) if v.key == "folder:" + name), self.sel)
+            elif name in self.folders and name != s.id:
+                self.note("folder exists: " + name)
+            return
         if name:
             self.titles[s.key] = name
         else:
@@ -614,6 +722,13 @@ class Sidebar:
         """Delete sessions; ones open in a window are skipped. File-backed ones can be undone."""
         open_keys = {p.key for p in self.panes if p.key}
         self.drop_typed = True              # see the main loop
+        if len(targets) == 1 and targets[0].agent == "folder":      # dd on a folder row
+            name = targets[0].id
+            if any(self.folder_of().get(s.key) == name for s in self.sessions):
+                return self.note("%s is not empty: move its sessions out, or :rmdir %s" % (name, name), 8)
+            return self.remove_folder(name)
+        targets = [s for s in targets if s.agent != "folder"]       # a range never takes a folder along
+        home = self.folder_of()
         done = failed = skipped = 0
         last_err = ""
         batch = []
@@ -633,9 +748,12 @@ class Sidebar:
             if ok:
                 done += 1
                 if moves:
-                    batch.append((moves, s.key, s.key in self.starred, self.titles.get(s.key)))
+                    batch.append((moves, s.key, s.key in self.starred, self.titles.get(s.key), home.get(s.key)))
                 self.starred.discard(s.key)
                 self.titles.pop(s.key, None)
+                for members in self.folders.values():
+                    if s.key in members:
+                        members.remove(s.key)
             else:
                 failed, last_err = failed + 1, msg
         if batch:
@@ -653,7 +771,7 @@ class Sidebar:
 
     def delete_selection(self):
         vr = self.vis_range()
-        rows = self.view[vr[0]:vr[1] + 1] if vr else [s for s in self.view if s.key in self.marked]
+        rows = self.targets()
         if vr:
             self.sel = vr[0]
         self.delete_list(rows)
@@ -662,7 +780,7 @@ class Sidebar:
         if not self.undo:
             return self.note("Already at oldest change")
         back = 0
-        for moves, key, star, title in self.undo.pop():
+        for moves, key, star, title, folder in self.undo.pop():
             try:
                 for orig, dst in moves:
                     shutil.move(dst, orig)
@@ -673,6 +791,8 @@ class Sidebar:
                 self.starred.add(key)
             if title:
                 self.titles[key] = title
+            if folder in self.folders:
+                self.folders[folder].append(key)
         self.save()
         self.reload()
         self.note("%d more session%s" % (back, "" if back == 1 else "s"))
@@ -788,6 +908,12 @@ class Sidebar:
                       else "idle agent windows are not closed", 6)
         elif is_cmd("h", "help"):
             self.mode = "help"
+        elif cmd in ("mv", "move") and not self.files_tab:       # :mv [folder]   no name: out of its folder
+            self.move_to(arg, self.targets(lo, hi))
+        elif cmd in ("mkdir", "folder") and not self.files_tab:
+            self.make_folder(arg)
+        elif cmd == "rmdir" and not self.files_tab:
+            self.remove_folder(" ".join(arg.split()) or self.folder or "")
         elif cmd in ("fav", "star"):                  # :fav [path] - default: the folder shown
             self.toggle_fav(os.path.join(self.base_dir(), os.path.expanduser(arg)) if arg else self.base_dir())
         elif cmd in ("E", "Ex", "Exp", "Explore", "cd"):
@@ -905,6 +1031,10 @@ class Sidebar:
         if not self.files_tab and (self.query or self.mode == "search"):
             self.put(y, 1, "/" + self.query + ("_" if self.mode == "search" else ""), bold)
             y += 1
+        if not self.files_tab and self.folder:
+            self.put(y, 1, clip("▾ " + self.folder, w - 9), bold)
+            self.put(y, w - 6, "- up", dim)
+            y += 1
 
         # session list
         tl = 0 if self.files_tab or self.mode == "help" else 3 if h >= 24 else 1   # lines for the full title
@@ -924,8 +1054,10 @@ class Sidebar:
             self.top = max(min(self.top, self.sel), self.sel - rows + 1, 0)
             open_in = {p.key: p.slot for p in self.panes if p.key}
             vr = self.vis_range()
+            home = self.folder_of()
             if not self.view:
-                self.put(y + 1, 2, "no sessions" + (" match" if self.query or self.agent_filter else ""), dim)
+                self.put(y + 1, 2, "no sessions" + (" match" if self.query or self.agent_filter else
+                                                    " in this folder: t moves one here" if self.folder else ""), dim)
             for i in range(rows):
                 idx = self.top + i
                 if idx >= len(self.view):
@@ -933,6 +1065,13 @@ class Sidebar:
                 s = self.view[idx]
                 selected = idx == self.sel
                 base = curses.A_REVERSE if selected else 0
+                if s.agent == "folder":
+                    right = "%d" % sum(1 for x in self.sessions if home.get(x.key) == s.id)
+                    self.put(y + i, 0, " " * (w - 1), base)
+                    self.put(y + i, 2, "▸", base | bold)
+                    self.put(y + i, 4, clip(s.title + "/", w - 6 - len(right) - 1), base | bold)
+                    self.put(y + i, w - 1 - len(right), right, base | (0 if selected else dim))
+                    continue
                 right = "▣%d" % open_in[s.key] if s.key in open_in else age(s.updated)
                 self.put(y + i, 0, " " * (w - 1), base)
                 self.put(y + i, 0, "★" if s.key in self.starred else " ",
@@ -963,7 +1102,15 @@ class Sidebar:
                                                                            time.localtime(st.st_mtime))), dim)
                 except OSError:
                     pass
+        elif s and s.agent == "folder" and self.mode != "help":
+            n = sum(1 for x in self.sessions if self.folder_of().get(x.key) == s.id)
+            self.put(fy + 1, 1, clip(s.title + "/", w - 3), bold)
+            self.put(fy + 1 + tl, 1, "folder · %d session%s" % (n, "" if n == 1 else "s"), dim)
+            self.put(fy + 2 + tl, 1, "Enter opens  r renames  :rmdir removes", dim)
         elif s and self.mode != "help":
+            if self.query and not self.folder and s.key in self.folder_of():    # found by a search
+                self.put(fy, w - 3 - width(clip(self.folder_of()[s.key], 16)) - 2,
+                         " ▸ %s " % clip(self.folder_of()[s.key], 16), dim)
             for i, line in enumerate(wrap(s.title, w - 3, tl)):
                 self.put(fy + 1 + i, 1, line)
             fy += tl
@@ -992,6 +1139,8 @@ class Sidebar:
             line = ":" + self.text + "_"
         elif self.mode == "rename":
             line = "Name: " + self.text[-(w - 9):] + "_"
+        elif self.mode == "move":
+            line = "Move to folder: " + self.text[-(w - 19):] + "_"
         elif self.mode == "pick":
             line = "All windows are busy. Replace which one? 1-4, Esc cancels"
         elif self.mode == "close":
@@ -1011,8 +1160,8 @@ class Sidebar:
             line, attr = ("⏎ open  - up  m favourite  a new session  / filter  gt sessions  :h help"
                           if self.files_tab else
                           ":h help  / search  a new  dd delete  r rename  m star  "
-                          "c continue in another agent  gt files"), dim
-        typed = self.mode in ("new_dir", "cmd", "rename")       # these follow what is typed instead
+                          "t move to a folder  c continue in another agent  gt files"), dim
+        typed = self.mode in ("new_dir", "cmd", "rename", "move")       # these follow what is typed instead
         self.put(h - 1, 0, " " + (line if typed else self.slide("foot", line, w - 2)), attr)
         showcmd = self.count + {"\x17": "^W", "dg": "dg"}.get(self.op, self.op)
         if showcmd and self.mode == "list":                 # pending count / operator, like vim's showcmd
@@ -1068,7 +1217,7 @@ class Sidebar:
                 self.text = short_path(self.base_dir())
             elif pick:
                 self.note("%s is not installed here" % src.AGENTS[pick]["name"])
-        elif m in ("new_dir", "cmd", "rename"):
+        elif m in ("new_dir", "cmd", "rename", "move"):
             enter = ch in ("\n", "\r")
             back = ch in ("\x7f", "\b", curses.KEY_BACKSPACE)
             if esc or (m == "cmd" and back and not self.text):
@@ -1080,6 +1229,8 @@ class Sidebar:
                     self.start_new(self.new_agent, self.text)
                 elif m == "cmd":
                     self.run_command(self.text)
+                elif m == "move":
+                    self.move_to(self.text, self.targets())
                 else:
                     self.rename_current(self.text)
             elif back:
@@ -1090,6 +1241,8 @@ class Sidebar:
                 self.text = re.sub(r"\S*\s*$", "", self.text)
             elif ch == "\t" and m == "new_dir":
                 self.complete_dir()
+            elif ch == "\t" and m == "move":
+                self.complete_folder()
             elif isinstance(ch, str) and ch.isprintable():
                 self.text += ch
         elif m in ("pick", "close", "hide"):
@@ -1171,6 +1324,12 @@ class Sidebar:
             self.note("E35: No previous search pattern")
         elif ch == "d" and (vr or self.marked):              # a selection is deleted at once
             self.delete_selection()
+        elif ch == "-" and self.folder:                      # out of the folder, as in the Files tab
+            self.enter_folder(None)
+        elif ch == "t" and self.targets():                   # to a folder; nothing typed = out of its folder
+            self.mode, self.text = "move", ""
+        elif cur and cur.agent == "folder" and not vr and ch in ("c", "m", " ", "y") + SWITCH_OLD:
+            self.note("that is a folder: Enter opens it", 3)
         elif ch == "c" and cur and not vr:                   # continue it elsewhere: ask where first
             self.mode = "switch_agent"
         elif ch in SWITCH_OLD and cur and not vr:
@@ -1187,7 +1346,7 @@ class Sidebar:
             self.note("a  starts a new session", 4)
         elif ch == "m" and cur:
             if vr:                                           # star the whole selection
-                self.starred |= {s.key for s in self.view[vr[0]:vr[1] + 1]}
+                self.starred |= {s.key for s in self.targets()}
                 self.visual = None
                 self.save()
                 self.refilter()
@@ -1214,6 +1373,8 @@ class Sidebar:
             elif self.query:
                 self.query = ""
                 self.refilter()
+            elif self.folder:
+                self.enter_folder(None)
         elif ch == "\x0c":
             self.reload()
             self.note("%d sessions" % len(self.sessions), 2)
@@ -1303,7 +1464,10 @@ class Sidebar:
         elif self.list_y <= y < self.list_y + self.list_rows and self.first + y - self.list_y < self.nrows:
             self.pos = self.first + y - self.list_y
             if b & curses.BUTTON1_DOUBLE_CLICKED:
-                self.on_files_key("\n") if self.files_tab else self.open_session(self.current())
+                if self.files_tab:
+                    self.on_files_key("\n")
+                elif self.current():
+                    self.open_session(self.current())
 
     # ------------------------------------------------------------ main loop
 
@@ -1354,7 +1518,7 @@ class Sidebar:
                 self.on_key(ch)
             elif self.mode == "list" and not (self.op or self.fresh() or self.marked or self.visual):
                 restart_if_updated(stamp)   # idle: pick up a `git pull` without restarting the deck
-            typing = self.mode == "new_dir"          # tmux leaves Tab to us while a folder is typed
+            typing = self.mode in ("new_dir", "move")    # tmux leaves Tab to us while a folder is typed
             if typing != self.typing:
                 self.typing = typing
                 t.tmux("set-option", "-p", "-t", os.environ.get("TMUX_PANE", ""), "@adeck_typing",
