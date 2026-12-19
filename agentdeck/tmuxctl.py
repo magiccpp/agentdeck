@@ -203,7 +203,8 @@ def run_in_slot(pane_id, argv, cwd, key, label):
     tmux("respawn-pane", "-k", "-t", pane_id, "-c", cwd, cmd)
     for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", cwd)):
         tmux("set-option", "-p", "-t", pane_id, opt, val)
-    tmux("set-option", "-p", "-u", "-t", pane_id, "@adeck_hidden")
+    for opt in ("@adeck_hidden", "@adeck_quiet"):
+        tmux("set-option", "-p", "-u", "-t", pane_id, opt)
     tmux("select-pane", "-t", pane_id)
 
 
@@ -216,7 +217,7 @@ def hide_slot(pane_id):
 
 
 def close_slot(pane_id):
-    for opt in ("@adeck_key", "@adeck_label", "@adeck_cwd", "@adeck_hidden"):
+    for opt in ("@adeck_key", "@adeck_label", "@adeck_cwd", "@adeck_hidden", "@adeck_quiet"):
         tmux("set-option", "-p", "-u", "-t", pane_id, opt)
     tmux("respawn-pane", "-k", "-t", pane_id, idle_cmd())
     apply_layout("auto")

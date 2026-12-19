@@ -11,6 +11,7 @@ import unicodedata
 
 from . import sources as src
 from . import tmuxctl as t
+from . import watch
 
 os.environ.setdefault("ESCDELAY", "25")
 
@@ -41,6 +42,10 @@ HELP = [
     "  off the screen, it keeps running;",
     "  Alt-2, or Enter on its session, shows it",
     ":new claude ~/dir          new session",
+    ":autoclose 60  :autoclose off",
+    "  close agent windows idle that many",
+    "  minutes (nothing on screen moved,",
+    "  no command running in them)",
     ":q  ZZ     detach    :qa!  stop all",
     "gt         Sessions <-> Files tab",
     "gf         browse the session's folder",
@@ -171,6 +176,7 @@ class Sidebar:
         self.undo = []                      # batches of trashed sessions, newest last
         self.handoff = {}                   # placeholder key -> title to give the session once it exists
         self.launched = {}                  # placeholder key -> (agent, cwd, time) of new sessions
+        self.watched = 0                    # when the windows were last checked for being idle
         self.slides = {}                    # place -> (text, time it started to slide)
         self.sliding = False                # something on screen is sliding: redraw often
 
@@ -243,6 +249,50 @@ class Sidebar:
                                           if k in want and p.window == sb.window):
             t.apply_layout()                # a window vanished: put it back
             self.panes = t.panes()
+
+    def autoclose(self):
+        """Minutes an agent window may sit idle before it is closed; 0 = never."""
+        try:
+            return max(0.0, float(os.environ.get("AGENTDECK_AUTOCLOSE") or self.state.get("autoclose", 60)))
+        except ValueError:
+            return 60.0
+
+    def watch_idle(self):
+        """Close agent windows in which nothing has happened for a long time, to free their memory.
+
+        Idle means, between two looks a minute apart: the terminal shows the same, the agent
+        runs no command of its own, and its processes used next to no CPU. The session stays
+        in the list and can be resumed. Shells and editors are never closed: they hold what
+        is not saved anywhere. What was seen is kept on the pane, so a restart of this panel
+        does not start the clock again."""
+        now, limit = time.time(), self.autoclose() * 60
+        if not limit or now - self.watched < 60:
+            return
+        self.watched = now
+        closed = []
+        for p in self.panes:
+            if p.key.split(":")[0] not in src.AGENTS:
+                continue
+            try:
+                pid = int(t.tmux("display-message", "-p", "-t", p.id, "#{pane_pid}"))
+            except ValueError:
+                continue
+            shot = watch.screen(p.id)
+            cpu, late = watch.tree(pid)
+            old = t.tmux("display-message", "-p", "-t", p.id, "#{@adeck_quiet}").split()
+            since = now
+            if len(old) == 4 and old[1] == shot and not late:
+                looked = float(old[3])
+                if abs(cpu - int(old[2])) <= watch.BUSY_CPU * watch.TICK * (now - looked) and now - looked < 600:
+                    since = float(old[0])       # (a gap in the looks proves nothing about the time between)
+            if now - since >= limit:
+                closed.append(p.label or p.key)
+                t.close_slot(p.id)
+            else:
+                t.tmux("set-option", "-p", "-t", p.id, "@adeck_quiet", "%d %s %d %d" % (since, shot, cpu, now))
+        if closed:
+            self.panes = t.panes()
+            self.note("closed after %d min idle: %s" % (limit / 60, "; ".join(closed)), 600)
 
     def adopt_new(self):
         """Tie a window started with `a` to its history entry once the agent has written one."""
@@ -708,6 +758,17 @@ class Sidebar:
                 t.hide_slot(p.id)
             elif not arg:
                 self.mode = "hide"
+        elif cmd == "autoclose":                      # :autoclose [minutes | off]
+            if arg in ("off", "0", "never"):
+                self.state["autoclose"] = 0
+            elif arg.replace(".", "", 1).isdigit():
+                self.state["autoclose"] = float(arg)
+            elif arg:
+                return bad()
+            self.save()
+            n = self.autoclose()
+            self.note("idle agent windows are closed after %g minutes" % n if n
+                      else "idle agent windows are not closed", 6)
         elif is_cmd("h", "help"):
             self.mode = "help"
         elif cmd in ("fav", "star"):                  # :fav [path] - default: the folder shown
@@ -1260,6 +1321,7 @@ class Sidebar:
                 t.tmux("set-option", "-p", "-t", os.environ.get("TMUX_PANE", ""), "@adeck_typing",
                        "1" if typing else "0")
             self.poll()
+            self.watch_idle()
             if time.time() - self.last_load > (3 if self.launched else 15):
                 self.reload()
 

@@ -103,6 +103,7 @@ Windows and leaving
 | `Ctrl-W o` or `:only`, `Ctrl-W v` or `:vs`, `:layout 1..4` | force 1 to 4 windows (`:layout auto` goes back to one per running program) |
 | `:hide 2` (`:hide` asks which) | take a window off the screen; what runs in it carries on – see `Alt-h` below |
 | `Ctrl-W c` or `:close 2` | close a window (stops what runs in it) |
+| `:autoclose 60`, `:autoclose off` | close agent windows that have been idle that many minutes (default 60) – see below |
 | `:q` or `ZZ` | detach; agents keep running |
 | `:qa!` | stop every agent and quit (`:qa` refuses while agents run) |
 | `Ctrl-L` or `:e` | reload |
@@ -164,6 +165,13 @@ in the left panel).
   are renumbered 1..n.
 - Two or three windows stack on top of each other when the terminal is too narrow
   to put them side by side.
+- An agent window that has been idle for an hour is closed, to give its memory
+  back; the session stays in the list and `Enter` resumes it. Idle means that for
+  the whole hour, looked at once a minute, the terminal showed the same, the agent
+  ran no command of its own (no process started later than a minute after the
+  agent), and its processes used next to no CPU. Hidden windows count too. Shells
+  and vim are never closed. `:autoclose 90` changes the time, `:autoclose off`
+  turns it off (kept in `state.json`); `AGENTDECK_AUTOCLOSE` overrides both.
 - `Enter` in the empty window opens a plain shell.
 - Switching agents (`o`, `:switch cursor` …) does not convert one tool's history
   into another's format. The conversation so far is written as markdown to
@@ -199,6 +207,7 @@ window: pane 0 is the curses history browser, the others are the agent windows.
 | `agentdeck/tmuxctl.py` | layout strings, window slots, parking, running agents in a slot |
 | `agentdeck/sources.py` | history readers, delete, resume/new commands for the five agents |
 | `agentdeck/idle.py` | placeholder shown in an empty window |
+| `agentdeck/watch.py` | is a window idle: what its terminal shows, what its processes do |
 | `agentdeck/ctl.py` | called by tmux key bindings and resize hooks |
 
 Where the history comes from:
