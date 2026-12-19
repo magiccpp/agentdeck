@@ -187,6 +187,18 @@ in the left panel).
 - opencode 2 has a tab bar of its own for several sessions. In a deck window it is switched
   off (`tabs.mode` through `OPENCODE_CLI_CONFIG_CONTENT`, for that window only): a window holds
   one session and the left panel is the list. opencode started outside agentdeck is not changed.
+- The bottom of the left panel shows the usage of the agents that have a window, one line
+  each, refreshed every half minute: a bar per limit (`5h ████░░░░░ 41%`, green, yellow from
+  70 %, red from 90 %) and when the first one starts again, or what the agent knows instead.
+  - Claude Code: the 5-hour and 7-day limits of the account. Claude Code gives them to its
+    status line command, so sessions started from the deck get one (`--settings`) that keeps
+    the figures and prints nothing. They appear after such a session's first answer. If you
+    have a status line of your own in `settings.json`, it is left alone and no figures show.
+  - Codex: the limits Codex writes into its session files after every turn.
+  - opencode: what it spent and the tokens it used in the last 24 hours (it does not know a balance).
+  - Perplexity: plan and whether credits are left, asked from `perplexity account status`
+    every ten minutes.
+  - Cursor, Copilot and Copilot 365 keep nothing of the kind on this computer.
 - Folders are agentdeck's own way to group sessions, kept in `state.json`; the agents know
   nothing of them and no file moves. They are rows at the top of the list, open or collapsed
   (remembered). A session is in one folder or in none. A search (`/`) looks through every
@@ -231,6 +243,7 @@ window: pane 0 is the curses history browser, the others are the agent windows.
 | `agentdeck/sources.py` | history readers, delete, resume/new commands for the five agents |
 | `agentdeck/idle.py` | placeholder shown in an empty window |
 | `agentdeck/watch.py` | is a window idle: what its terminal shows, what its processes do |
+| `agentdeck/usage.py`, `agentdeck/statusline.py` | usage and limits of the running agents; the status line hook that collects Claude Code's |
 | `agentdeck/ctl.py` | called by tmux key bindings and resize hooks |
 
 Where the history comes from:

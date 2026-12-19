@@ -215,11 +215,29 @@ def agent_env(argv):
     return "OPENCODE_CLI_CONFIG_CONTENT=%s " % shlex.quote(json.dumps(conf))
 
 
+def agent_args(argv):
+    """Extra arguments for an agent the deck starts.
+
+    Claude Code tells its status line command how much of the account's limits is used. Sessions
+    started here get a status line that keeps that for the left panel and shows nothing. A status
+    line of the user's own (settings.json) is left in place; the panel then has no figures."""
+    if os.path.basename(argv[0]) != "claude":
+        return []
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    try:
+        if json.load(open(os.path.join(home, "settings.json"))).get("statusLine"):
+            return []
+    except Exception:
+        pass
+    return ["--settings", json.dumps({"statusLine": {"type": "command", "command": pycmd("agentdeck.statusline")}})]
+
+
 def run_in_slot(pane_id, argv, cwd, key, label):
     """Replace whatever runs in a slot with an agent; it falls back to idle on exit."""
     exe_dir = os.path.dirname(argv[0])
     cmd = "PATH=%s:\"$PATH\" %s%s; exec %s" % (
-        shlex.quote(exe_dir), agent_env(argv), " ".join(shlex.quote(a) for a in argv), idle_cmd() + ' "$?"')
+        shlex.quote(exe_dir), agent_env(argv), " ".join(shlex.quote(a) for a in argv + agent_args(argv)),
+        idle_cmd() + ' "$?"')
     tmux("respawn-pane", "-k", "-t", pane_id, "-c", cwd, cmd)
     for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", cwd)):
         tmux("set-option", "-p", "-t", pane_id, opt, val)

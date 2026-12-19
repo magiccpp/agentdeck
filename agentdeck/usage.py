@@ -1,0 +1,145 @@
+"""What the agents say about their own usage: limits, spending, credits.
+
+usage(agent) -> {"bars": [(label, percent used, resets at)], "text": str, "at": time} or None.
+Everything is read from what the agents keep on this computer, except Perplexity, whose CLI
+is asked (in the background, rarely). Nothing here logs in anywhere or reads a credential.
+"""
+import glob
+import json
+import os
+import sqlite3
+import subprocess
+import threading
+import time
+
+from . import sources as src
+
+_slow = {}          # agent -> (time asked, result) for answers that cost a process or the network
+_lock = threading.Lock()
+
+
+def _window(minutes):
+    return "5h" if minutes == 300 else "7d" if minutes == 10080 else \
+        "%dd" % round(minutes / 1440) if minutes >= 1440 else "%dh" % round(minutes / 60)
+
+
+def claude():
+    """Written by agentdeck.statusline while a Claude Code session of the deck runs."""
+    try:
+        d = json.load(open(os.path.join(src.data_dir(), "usage-claude.json")))
+    except Exception:
+        return {"bars": [], "text": "usage shows once a session started here answers", "at": 0}
+    bars = []
+    for key, label in (("five_hour", "5h"), ("seven_day", "7d")):
+        w = d["rate_limits"].get(key)
+        if isinstance(w, dict) and w.get("used_percentage") is not None:
+            reset = w.get("resets_at") or 0
+            reset = src._iso(reset) if isinstance(reset, str) else float(reset)
+            used = 0.0 if reset and reset < time.time() else float(w["used_percentage"])   # window is over
+            bars.append((label, used, reset))
+    spend = d["rate_limits"].get("spend_limit")
+    text = ""
+    if isinstance(spend, dict) and spend.get("limit_usd"):
+        text = "$%.0f / $%.0f" % (spend.get("used_usd") or 0, spend["limit_usd"])
+    return {"bars": bars, "text": text, "at": d.get("at", 0)}
+
+
+def codex():
+    """The newest rate_limits record of the most recent sessions (Codex writes one per turn)."""
+    files = []
+    for home in src.codex_dirs():
+        files += glob.glob(os.path.join(home, "sessions", "*", "*", "*", "rollout-*.jsonl"))
+    files.sort(key=lambda p: -os.path.getmtime(p))
+    for path in files[:6]:
+        try:
+            with open(path, "rb") as f:
+                f.seek(max(0, os.path.getsize(path) - 400_000))
+                lines = f.read().decode("utf-8", "replace").split("\n")
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if '"rate_limits"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+                lim = (d.get("payload") or d).get("rate_limits") or {}
+                at = src._iso(d.get("timestamp"), os.path.getmtime(path))
+            except Exception:
+                continue
+            bars = []
+            for key in ("primary", "secondary"):
+                w = lim.get(key)
+                if isinstance(w, dict) and w.get("used_percent") is not None:
+                    reset = float(w.get("resets_at") or 0)
+                    used = 0.0 if reset and reset < time.time() else float(w["used_percent"])
+                    bars.append((_window(w.get("window_minutes") or 0), used, reset))
+            cr = lim.get("credits") or {}
+            text = "credits %s" % cr["balance"] if cr.get("has_credits") and not cr.get("unlimited") else ""
+            if bars or text:
+                return {"bars": bars, "text": text, "at": at}
+    return None
+
+
+def opencode():
+    """opencode knows what it spent, not what is left: the last 24 hours."""
+    db = os.path.join(src.opencode_dir(), "opencode.db")
+    if not os.path.exists(db):
+        return None
+    con = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=2)
+    try:
+        tb = "session_v2" if con.execute("select 1 from sqlite_master where name='session_v2'").fetchone() \
+            else "session"
+        cols = {r[1] for r in con.execute("pragma table_info(%s)" % tb)}
+        if "cost" not in cols:
+            return None
+        cost, tok = con.execute(
+            "select coalesce(sum(cost),0), coalesce(sum(tokens_input+tokens_output),0) from %s "
+            "where time_updated > ?" % tb, ((time.time() - 86400) * 1000,)).fetchone()
+    finally:
+        con.close()
+    tok = "%.1fM" % (tok / 1e6) if tok >= 1e6 else "%dk" % (tok / 1000)
+    return {"bars": [], "text": "$%.2f · %s tokens in 24h" % (cost, tok), "at": time.time()}
+
+
+def _ask_perplexity():
+    exe = src.find_bin("perplexity")
+    out = None
+    try:
+        r = subprocess.run([exe, "account", "status", "--json"], capture_output=True, text=True,
+                           timeout=30, stdin=subprocess.DEVNULL)
+        cap = json.loads(r.stdout).get("capabilities") or {}
+        plan, comp = cap.get("plan") or {}, cap.get("computer") or {}
+        state = "out of credits" if comp.get("out_of_credits") else \
+            "out of budget" if comp.get("out_of_budget") else \
+            "credits available" if comp.get("allowed") else (comp.get("denial_reason") or "no access")
+        out = {"bars": [], "text": "%s · %s" % (plan.get("tier") or "?", state), "at": time.time(),
+               "warn": bool(comp.get("out_of_credits") or comp.get("out_of_budget") or not comp.get("allowed"))}
+    except Exception:
+        pass
+    with _lock:
+        _slow["perplexity"] = (time.time(), out or (_slow.get("perplexity") or (0, None))[1])
+
+
+def perplexity(every=600):
+    """Asked from its CLI, which goes to Perplexity: in the background, every ten minutes."""
+    if not src.find_bin("perplexity"):
+        return None
+    with _lock:
+        asked, out = _slow.get("perplexity", (0, None))
+        due = time.time() - asked > every
+        if due:
+            _slow["perplexity"] = (time.time(), out)
+    if due:
+        threading.Thread(target=_ask_perplexity, daemon=True).start()
+    return out or {"bars": [], "text": "asking…", "at": 0}
+
+
+READERS = {"claude": claude, "codex": codex, "opencode": opencode, "perplexity": perplexity}
+
+
+def usage(agent):
+    fn = READERS.get(agent)
+    try:
+        return fn() if fn else None
+    except Exception:
+        return None

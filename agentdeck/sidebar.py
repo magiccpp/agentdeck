@@ -161,6 +161,8 @@ class Sidebar:
         self.titles = self.state.get("titles", {})      # our own names, by session key
         self.folders = self.state.get("folders", {})    # our own folders: name -> session keys
         self.open_folders = set(self.state.get("folders_open", []))     # shown with their sessions
+        self.usage = []                     # (agent, usage) of the agents that have a window
+        self.usage_at = 0
         self.pop, self.pop_sel = [], 0      # the "move to folder" box: (folder name | "" | None, label)
         self.sessions, self.errors = [], {}
         self.view = []
@@ -1060,7 +1062,8 @@ class Sidebar:
 
         # session list
         tl = 0 if self.files_tab or self.mode == "help" else 3 if h >= 24 else 1   # lines for the full title
-        foot = 4 + tl
+        ul = 0 if self.files_tab or self.mode == "help" else min(len(self.usage), max(0, h - 20))
+        foot = 4 + tl + ul                  # one line per agent that is running: its usage
         rows = max(1, h - y - foot)
         self.list_y, self.list_rows = y, rows
         if self.mode == "help":
@@ -1189,6 +1192,8 @@ class Sidebar:
                           ":h help  / search  a new  dd delete  r rename  m star  "
                           "t move to a folder  c continue in another agent  gt files"), dim
         typed = self.mode in ("new_dir", "cmd", "rename", "move")       # these follow what is typed instead
+        for i, (agent, u) in enumerate(self.usage[:ul]):
+            self.draw_usage(h - 1 - ul + i, w, agent, u)
         self.put(h - 1, 0, " " + (line if typed else self.slide("foot", line, w - 2)), attr)
         showcmd = self.count + {"\x17": "^W", "dg": "dg"}.get(self.op, self.op)
         if showcmd and self.mode == "list":                 # pending count / operator, like vim's showcmd
@@ -1196,6 +1201,43 @@ class Sidebar:
         if self.mode == "pick_folder":
             self.draw_popup(w)
         scr.refresh()
+
+    def refresh_usage(self):
+        """Usage of the agents that have a window (open or hidden), in the order of the filter bar."""
+        from . import usage
+        active = {(p.key.split(":")[1] if p.key.startswith("new:") else p.key.split(":")[0])
+                  for p in self.panes if p.key}
+        self.usage = [(a, u) for a in src.ORDER if a in active for u in [usage.usage(a)] if u]
+        self.usage_at = time.time()
+
+    def draw_usage(self, y, w, agent, u):
+        """One line: the agent's letter, then a bar per limit ("5h ███░░░░ 42%") or what it says."""
+        dim = curses.A_DIM
+        self.put(y, 1, src.AGENTS[agent]["tag"], self.color.get(agent, 0) | curses.A_BOLD)
+        x = 3
+        bars = u.get("bars") or []
+        bw = max(3, (w - 4 - len(bars) * 9) // max(1, len(bars))) if bars else 0
+        bw = min(bw, 10)
+        for label, used, reset in bars:
+            used = max(0.0, min(100.0, used))
+            full = int(round(bw * used / 100.0))
+            colour = self.color["open"] if used < 70 else self.color["star"] if used < 90 else self.color["hot"]
+            self.put(y, x, label, dim)
+            x += len(label) + 1
+            self.put(y, x, "█" * full, colour)
+            self.put(y, x + full, "░" * (bw - full), dim)
+            x += bw + 1
+            pct = "%d%%" % round(used)
+            self.put(y, x, pct, colour if used >= 70 else 0)
+            x += len(pct) + 1
+        text = u.get("text") or ""
+        if bars and not text:               # room left: when the first limit starts again
+            reset = bars[0][2]
+            if reset and reset > time.time():
+                left = reset - time.time()
+                text = "↻%dh%02d" % (left // 3600, left % 3600 // 60) if left >= 3600 else "↻%dm" % (left // 60)
+        if text and x < w - 3:
+            self.put(y, x, clip(text, w - 1 - x), self.color["hot"] if u.get("warn") else dim)
 
     def draw_popup(self, w):
         """A box over the list: the folders to move to. The window is one curses screen, so a
@@ -1558,7 +1600,8 @@ class Sidebar:
                                          ("open", curses.COLOR_GREEN), ("shell", curses.COLOR_GREEN),
                                          ("m365", 39 if many else curses.COLOR_CYAN),
                                          ("perplexity", 37 if many else curses.COLOR_CYAN),
-                                         ("edit", curses.COLOR_GREEN)), 1):
+                                         ("edit", curses.COLOR_GREEN),
+                                         ("hot", 196 if many else curses.COLOR_RED)), 1):
             curses.init_pair(i, fg, -1)
             self.color[name] = curses.color_pair(i)
         curses.mousemask(curses.ALL_MOUSE_EVENTS)
@@ -1598,6 +1641,8 @@ class Sidebar:
                        "1" if typing else "0")
             self.poll()
             self.watch_idle()
+            if time.time() - self.usage_at > 30:
+                self.refresh_usage()
             if time.time() - self.last_load > (3 if self.fresh() else 15):
                 self.reload()
             if self.drop_typed:             # a held dd repeats faster than sessions are deleted: what
