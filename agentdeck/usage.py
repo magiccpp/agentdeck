@@ -102,18 +102,18 @@ def opencode():
 
 
 def _ask_perplexity():
+    """Plan and credit balance. The allowance of "Perplexity for Engineering" and its weekly limit
+    are shown on perplexity.ai/account/usage only: the CLI has no command that returns them, and
+    its `out_of_credits` is about bought credits, not about that allowance."""
     exe = src.find_bin("perplexity")
     out = None
     try:
-        r = subprocess.run([exe, "account", "status", "--json"], capture_output=True, text=True,
-                           timeout=30, stdin=subprocess.DEVNULL)
-        cap = json.loads(r.stdout).get("capabilities") or {}
-        plan, comp = cap.get("plan") or {}, cap.get("computer") or {}
-        state = "out of credits" if comp.get("out_of_credits") else \
-            "out of budget" if comp.get("out_of_budget") else \
-            "credits available" if comp.get("allowed") else (comp.get("denial_reason") or "no access")
-        out = {"bars": [], "text": "%s · %s" % (plan.get("tier") or "?", state), "at": time.time(),
-               "warn": bool(comp.get("out_of_credits") or comp.get("out_of_budget") or not comp.get("allowed"))}
+        run = lambda *a: json.loads(subprocess.run([exe] + list(a) + ["--json"], capture_output=True, text=True,
+                                                   timeout=30, stdin=subprocess.DEVNULL).stdout)
+        plan = ((run("account", "status").get("capabilities") or {}).get("plan") or {}).get("tier") or "?"
+        credits = (run("computer", "usage").get("balance") or {}).get("credits") or 0
+        text = "%s · %s" % (plan, "%g credits" % credits if credits else "limits: only on the website")
+        out = {"bars": [], "text": text, "at": time.time()}
     except Exception:
         pass
     with _lock:

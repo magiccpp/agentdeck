@@ -196,8 +196,9 @@ in the left panel).
     have a status line of your own in `settings.json`, it is left alone and no figures show.
   - Codex: the limits Codex writes into its session files after every turn.
   - opencode: what it spent and the tokens it used in the last 24 hours (it does not know a balance).
-  - Perplexity: plan and whether credits are left, asked from `perplexity account status`
-    every ten minutes.
+  - Perplexity: the plan, and bought credits if there are any, asked from its CLI every ten
+    minutes. The allowance of Perplexity for Engineering and its weekly limit are not shown:
+    the CLI has no command for them, they are on perplexity.ai/account/usage only.
   - Cursor, Copilot and Copilot 365 keep nothing of the kind on this computer.
 - Folders are agentdeck's own way to group sessions, kept in `state.json`; the agents know
   nothing of them and no file moves. They are rows at the top of the list, open or collapsed
