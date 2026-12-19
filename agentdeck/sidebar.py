@@ -28,8 +28,8 @@ HELP = [
     "u          undo delete (not opencode)",
     "r          rename",
     "m          star (keep on top)",
-    "c o p U x  continue the session in",
-    "  Claude opencode coPilot cUrsor codeX",
+    "c          continue the session in another",
+    "  agent: asks which one, Esc cancels",
     "/ ?  n N   search, next, previous",
     "Esc  :noh  clear search",
     "fc fo fp fu fx   only that agent, fa all",
@@ -59,8 +59,9 @@ HELP = [
     "Alt-i real Tab, Alt-q detach",
 ]
 
-# one key hands the selected session to that agent (U and x: u is undo, c is Claude)
-SWITCH = {"c": "claude", "o": "opencode", "p": "copilot", "U": "cursor", "x": "codex"}
+# these used to hand the session over at once, which was too easy to do by mistake:
+# c now asks for the agent first, the others only say so
+SWITCH_OLD = ("o", "p", "U", "x")
 
 
 def width(s):
@@ -153,7 +154,7 @@ class Sidebar:
         self.sel = self.top = 0
         self.agent_filter = None            # None = all agents
         self.query = ""
-        self.mode = "list"                  # list search cmd rename new_agent new_dir pick close help
+        self.mode = "list"                  # list search cmd rename new_agent switch_agent new_dir pick close help
         self.msg = ""
         self.msg_until = 0
         self.pending = None                 # what to launch once a window is picked
@@ -956,8 +957,15 @@ class Sidebar:
 
         # prompt / message line
         line, attr = "", bold
-        if self.mode == "new_agent":
-            opt = lambda a: "%s=%s" % (src.AGENTS[a]["tag"].lower(), a)
+        opt = lambda a: "%s=%s" % (src.AGENTS[a]["tag"].lower(), a)
+        if self.mode == "switch_agent":
+            cur = self.current()
+            others = [a for a in src.ORDER if not cur or a != cur.agent]
+            missing = [opt(a) for a in others if not src.find_bin(a)]
+            line = "Continue in: " + " ".join([opt(a) for a in others if src.find_bin(a)] + ["Esc"])
+            if missing:
+                line += "   (not installed: %s)" % " ".join(missing)
+        elif self.mode == "new_agent":
             missing = [opt(a) for a in src.ORDER if not src.find_bin(a)]
             line = "New: " + " ".join([opt(a) for a in src.ORDER if src.find_bin(a)] + ["s=shell"])
             if missing:                     # their keys exist too; say why they do nothing here
@@ -987,7 +995,7 @@ class Sidebar:
             line, attr = ("⏎ open  - up  m favourite  a new session  / filter  gt sessions  :h help"
                           if self.files_tab else
                           ":h help  / search  a new  dd delete  r rename  m star  "
-                          "c o p U x continue in another agent  gt files"), dim
+                          "c continue in another agent  gt files"), dim
         typed = self.mode in ("new_dir", "cmd", "rename")       # these follow what is typed instead
         self.put(h - 1, 0, " " + (line if typed else self.slide("foot", line, w - 2)), attr)
         showcmd = self.count + {"\x17": "^W", "dg": "dg"}.get(self.op, self.op)
@@ -1021,6 +1029,15 @@ class Sidebar:
                 q += ch
             setattr(self, which, q)
             self.load_files() if self.files_tab else self.refilter()
+        elif m == "switch_agent":                # c was typed: this key names the agent
+            self.mode = "list"
+            pick = next((a for a in src.ORDER if isinstance(ch, str)
+                         and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
+            s = self.current()
+            if pick and s and pick == s.agent:
+                self.note("it already is a %s session" % src.AGENTS[pick]["name"])
+            elif pick:
+                self.switch_session(s, pick)
         elif m == "new_agent":
             self.mode = "list"
             pick = next((a for a in src.ORDER if isinstance(ch, str)
@@ -1136,8 +1153,10 @@ class Sidebar:
             self.note("E35: No previous search pattern")
         elif ch == "d" and (vr or self.marked):              # a selection is deleted at once
             self.delete_selection()
-        elif ch in SWITCH and cur and not vr:                # continue it in that agent
-            self.switch_session(cur, SWITCH[ch])
+        elif ch == "c" and cur and not vr:                   # continue it elsewhere: ask where first
+            self.mode = "switch_agent"
+        elif ch in SWITCH_OLD and cur and not vr:
+            self.note("c, then the agent: continue in another agent", 4)
         elif ch in ("g", "d", "y", "Z", "f", "\x17"):  # wait for the second key
             self.op, self.opcount = ch, cnt
         elif ch in ("\n", "\r", curses.KEY_ENTER):

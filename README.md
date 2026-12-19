@@ -80,7 +80,7 @@ Sessions
 | `:term [folder]` (`:sh`), or `a` then `s` | plain command line in a free window, in the given folder or the selected session's |
 | `r` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
 | `m` | star / unstar – starred sessions stay on top |
-| `c` `o` `p` `U` `x`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot, Cursor or Codex (`U`, because `u` is undo; `x`, because `c` is Claude); nothing happens if it already is that agent – see below |
+| `c` then `c` `o` `p` `u` `x`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot, Cursor or Codex. `c` only asks which agent; nothing starts until the second key, and `Esc` or any other key cancels – see below |
 | `yy` | yank the shell command that resumes the session (tmux buffer + clipboard) |
 
 Deleting – never asks; sessions open in a window are skipped
@@ -144,7 +144,7 @@ The mouse works too: click a window to focus it, click or scroll the list,
 double-click to open. Hold `Shift` to select text with the terminal.
 
 Where it differs from vim, on purpose: `/` filters the list instead of jumping,
-`r` renames, `c` `o` `p` `U` `x` hand the session to another agent, `a` adds a new session (not `o` or `O`:
+`r` renames, `c` and an agent letter hand the session to another agent, `a` adds a new session (not `o` or `O`:
 they are too easy to mix up with `o` for opencode), `m` takes no mark letter,
 `f` takes an agent letter, and plain `Tab` changes window (`Ctrl-W w` also works
 in the left panel).
@@ -173,7 +173,7 @@ in the left panel).
   and vim are never closed. `:autoclose 90` changes the time, `:autoclose off`
   turns it off (kept in `state.json`); `AGENTDECK_AUTOCLOSE` overrides both.
 - `Enter` in the empty window opens a plain shell.
-- Switching agents (`o`, `:switch cursor` …) does not convert one tool's history
+- Switching agents (`c` `o`, `:switch cursor` …) does not convert one tool's history
   into another's format. The conversation so far is written as markdown to
   `.agentdeck/handoff-<agent>-<id>.md` in the session's folder (the folder ignores
   itself in git), and the other agent is started there with a first prompt that
