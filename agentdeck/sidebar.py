@@ -37,6 +37,9 @@ HELP = [
     "^L  :e     reload history",
     "^W w  2^W w  ^W c  ^W o    windows",
     ":only  :vs  :layout 4  :close 2",
+    ":hide 2  or Alt-h in the window:",
+    "  off the screen, it keeps running;",
+    "  Alt-2, or Enter on its session, shows it",
     ":new claude ~/dir          new session",
     ":q  ZZ     detach    :qa!  stop all",
     "gt         Sessions <-> Files tab",
@@ -46,8 +49,9 @@ HELP = [
     "  m favourite (stays on top)  :fav",
     ":e file  :Ex dir  :cd dir",
     "",
-    "Anywhere: Tab next window, Alt-0..4,",
-    "Alt-s layout, Alt-z zoom, Alt-i real Tab",
+    "Anywhere: Tab next window, Alt-0..9,",
+    "Alt-h hide, Alt-s layout, Alt-z zoom,",
+    "Alt-i real Tab, Alt-q detach",
 ]
 
 # one key hands the selected session to that agent (U and x: u is undo, c is Claude)
@@ -243,6 +247,11 @@ class Sidebar:
     def adopt_new(self):
         """Tie a window started with `a` to its history entry once the agent has written one."""
         taken = {p.key for p in self.panes}
+        for k in list(self.launched):       # its window was closed before the agent wrote anything
+            if k not in taken and not (self.pending and self.pending[2] == k) \
+                    and time.time() - self.launched[k][2] > 5:
+                del self.launched[k]        # (a leftover would also keep the panel from picking up new code)
+                self.handoff.pop(k, None)
         for p in self.panes:
             if not p.key.startswith("new:") or p.key not in self.launched:
                 continue
@@ -693,6 +702,12 @@ class Sidebar:
                 t.close_slot(p.id)
             elif not arg:
                 self.mode = "close"
+        elif is_cmd("hid", "hide"):                   # off the screen; the program carries on
+            p = t.slots(self.panes).get(int(arg)) if arg.isdigit() else None
+            if p and p.key:
+                t.hide_slot(p.id)
+            elif not arg:
+                self.mode = "hide"
         elif is_cmd("h", "help"):
             self.mode = "help"
         elif cmd in ("fav", "star"):                  # :fav [path] - default: the folder shown
@@ -778,8 +793,8 @@ class Sidebar:
                 continue
             mark = "●" if p.key else "○"
             text = " %d %s %s" % (k, mark, p.label or "empty")
-            if hidden:
-                text += " (hidden)"
+            if hidden:                      # a long name gives way, so that the word stays in sight
+                text = clip(text, w - 11) + " (hidden)"
             agent = p.key.split(":")[1] if p.key.startswith("new:") else p.key.split(":")[0]
             self.put(y, 0, text, (self.color.get(agent, 0) if p.key else dim) | (dim if hidden else 0))
             y += 1
@@ -896,6 +911,8 @@ class Sidebar:
             line = "All windows are busy. Replace which one? 1-4, Esc cancels"
         elif self.mode == "close":
             line = "Close which window? 1-4 Esc"
+        elif self.mode == "hide":
+            line = "Hide which window? 1-4 Esc"
         elif self.mode == "list" and self.vis_range():
             vr = self.vis_range()
             line = "-- VISUAL LINE --  %d" % (vr[1] - vr[0] + 1)
@@ -979,12 +996,15 @@ class Sidebar:
                 self.complete_dir()
             elif isinstance(ch, str) and ch.isprintable():
                 self.text += ch
-        elif m in ("pick", "close"):
+        elif m in ("pick", "close", "hide"):
             self.mode = "list"
-            if isinstance(ch, str) and ch in "1234":
+            if isinstance(ch, str) and ch and ch in "123456789":
                 k = int(ch)
                 p = t.slots(self.panes).get(k)
-                if m == "close":
+                if m == "hide":
+                    if p and p.key:
+                        t.hide_slot(p.id)
+                elif m == "close":
                     if p and p.key:
                         t.close_slot(p.id)
                 elif p and self.pending:
@@ -1209,6 +1229,8 @@ class Sidebar:
         self.scr.timeout(1000)
         self.scr.keypad(True)
 
+        from . import __main__ as launcher
+        launcher.configure()                # key bindings of the code that runs now, not of the one that started the deck
         t.apply_layout("auto")
         self.poll()
         self.reload()

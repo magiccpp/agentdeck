@@ -1,4 +1,4 @@
-"""Helper invoked by tmux key bindings and hooks: focus N | next | relayout | cycle | auto."""
+"""Helper invoked by tmux key bindings and hooks: focus N | next | relayout | cycle | auto | hide PANE."""
 import sys
 
 from . import tmuxctl as t
@@ -14,6 +14,8 @@ def main(argv):
         sb = t.sidebar()
         cur = sb.layout if sb else 2
         t.apply_layout(t.LAYOUTS[(t.LAYOUTS.index(cur) + 1) % len(t.LAYOUTS)] if cur in t.LAYOUTS else 2)
+    elif cmd == "hide":
+        t.hide_slot(argv[1])
     elif cmd == "auto":
         t.apply_layout("auto")
     else:

@@ -9,7 +9,7 @@ import sys
 from . import __version__
 from . import tmuxctl as t
 
-KEYS = " Tab next window | M-0 sessions | M-1..4 window | M-s split 1-4 | M-z zoom | M-q detach "
+KEYS = " Tab next | Alt-0 sessions | Alt-1..9 window | Alt-h hide | Alt-s split | Alt-z zoom | Alt-q detach "
 
 
 def read_dotenv(path=".env"):
@@ -49,6 +49,15 @@ def create(cols, rows):
                     "-n", "deck", "-x", str(cols), "-y", str(rows), sidebar_cmd], check=True, env=env)
     first = t.tmux("list-panes", "-t", t.SESSION, "-F", "#{pane_id}")
     t.tmux("set-option", "-p", "-t", first, "@adeck_role", "sidebar")
+    t.tmux("set-option", "-as", "terminal-features", ",*:RGB:extkeys")
+    configure()
+
+
+def configure():
+    """Options, key bindings and hooks of the deck's tmux server.
+
+    The left panel runs this again whenever it starts, so that new code reaches a deck
+    that is already running; everything here may be set any number of times."""
 
     for scope, opt, val in (
         ("-s", "escape-time", "10"),
@@ -73,11 +82,12 @@ def create(cols, rows):
          "#{?@adeck_label,#{@adeck_label},empty} ,}}"),
     ):
         t.tmux("set-option", scope, opt, val)
-    t.tmux("set-option", "-as", "terminal-features", ",*:RGB:extkeys")
-
     ctl = lambda *a: t.pycmd("agentdeck.ctl", *a)
-    for n in range(5):
+    for n in range(10):
         t.tmux("bind-key", "-n", "M-%d" % n, "run-shell", "-b", ctl("focus", n))
+    # Alt-h takes the focused window off the screen; what runs in it carries on
+    t.tmux("bind-key", "-n", "M-h", "if-shell", "-F", "#{@adeck_key}",
+           "run-shell -b '%s #{pane_id}'" % ctl("hide"), "send-keys M-h")
     # Tab walks sessions -> window 1 -> 2 ... ; Alt-i sends a real Tab to the agent.
     # AGENTDECK_TAB=sidebar keeps Tab for the agents and only leaves the session list with it.
     # The sidebar sets @adeck_typing while it needs Tab itself (folder completion).

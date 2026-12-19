@@ -1,8 +1,9 @@
 """tmux plumbing: the deck is one tmux window on a private server.
 
 Pane 0 is the sidebar (history browser). The agent windows are panes tagged
-with the pane option @adeck_slot (1-4). A slot whose agent is still running
-when the layout shrinks is parked in a hidden tmux window, not killed.
+with the pane option @adeck_slot (1, 2, ...). At most four are shown. A slot whose
+agent is still running when the layout shrinks, or that the user hid (@adeck_hidden),
+is parked in a hidden tmux window, not killed.
 """
 import fcntl
 import os
@@ -17,7 +18,7 @@ PKG_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIDEBAR_WIDTH = int(os.environ.get("AGENTDECK_SIDEBAR", "40"))
 LAYOUTS = (1, 2, 3, 4)
 
-Pane = namedtuple("Pane", "id window role slot key label active index main_window layout cwd")
+Pane = namedtuple("Pane", "id window role slot key label active index main_window layout cwd hidden")
 
 
 def tmux(*args):
@@ -39,7 +40,7 @@ def idle_cmd():
 
 _FMT = "\t".join("#{%s}" % f for f in (
     "pane_id", "window_id", "@adeck_role", "@adeck_slot", "@adeck_key", "@adeck_label",
-    "pane_active", "pane_index", "@adeck_layout", "@adeck_cwd"))
+    "pane_active", "pane_index", "@adeck_layout", "@adeck_cwd", "@adeck_hidden"))
 
 
 def panes():
@@ -48,10 +49,11 @@ def panes():
     main = next((r[1] for r in rows if r[2] == "sidebar"), "")
     out = []
     for r in rows:
-        if len(r) < 10:
+        if len(r) < 11:
             continue
         out.append(Pane(r[0], r[1], r[2], int(r[3]) if r[3].isdigit() else 0, r[4], r[5],
-                        r[6] == "1", int(r[7] or 0), main, int(r[8]) if r[8].isdigit() else 2, r[9]))
+                        r[6] == "1", int(r[7] or 0), main, int(r[8]) if r[8].isdigit() else 2, r[9],
+                        r[10] == "1" and bool(r[4])))
     return out
 
 
@@ -119,8 +121,9 @@ def layout_string(W, H, n, side=SIDEBAR_WIDTH):
 def apply_layout(n=None, extra=0):
     """Make the deck show n agent windows (default: keep the current count).
 
-    n="auto": one window per running agent (plus `extra` empty ones), at least one.
-    Running windows are renumbered 1..k first, so a closed window leaves no gap."""
+    n="auto": one window per running agent that is not hidden (plus `extra` empty ones),
+    at least one. Running windows are renumbered 1..k first, so a closed window leaves
+    no gap; hidden ones get the numbers after those on screen."""
     lock = open("/tmp/agentdeck-%s-%d.lock" % (SOCK, os.getuid()), "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     try:
@@ -130,17 +133,27 @@ def apply_layout(n=None, extra=0):
             return
         if n == "auto":
             sl = slots(ps)
-            busy = sorted(k for k, p in sl.items() if p.key)
-            for new, old in enumerate(busy + sorted(k for k in sl if k not in busy), 1):
-                if new != old:
-                    tmux("set-option", "-p", "-t", sl[old].id, "@adeck_slot", str(new))
+            busy = sorted(k for k, p in sl.items() if p.key and not p.hidden)
+            hidden = sorted(k for k, p in sl.items() if p.hidden)
+            empty = sorted(k for k, p in sl.items() if not p.key)
+            for k in busy[4:]:                   # more than fit: the ones over go out of sight
+                tmux("set-option", "-p", "-t", sl[k].id, "@adeck_hidden", "1")
+            busy, hidden = busy[:4], sorted(hidden + busy[4:])
             n = max(1, min(4, len(busy) + extra))
+            order = busy + empty
+            order += [None] * (n - len(order)) + hidden      # hidden ones: numbers that are not shown
+            for new, old in enumerate(order, 1):
+                if old is not None and new != old:
+                    tmux("set-option", "-p", "-t", sl[old].id, "@adeck_slot", str(new))
             ps = panes()
         if n not in LAYOUTS:
             n = sb.layout if sb.layout in LAYOUTS else 1
         tmux("set-option", "-g", "@adeck_layout", str(n))
         sl = slots(ps)
         active = next((p.id for p in ps if p.active and p.window == sb.window), sb.id)
+        for k, p in sl.items():                  # a layout asked for by hand shows what it has room for
+            if p.hidden and k <= n:
+                tmux("set-option", "-p", "-u", "-t", p.id, "@adeck_hidden")
 
         for k, p in list(sl.items()):
             if k <= n:
@@ -190,11 +203,20 @@ def run_in_slot(pane_id, argv, cwd, key, label):
     tmux("respawn-pane", "-k", "-t", pane_id, "-c", cwd, cmd)
     for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", cwd)):
         tmux("set-option", "-p", "-t", pane_id, opt, val)
+    tmux("set-option", "-p", "-u", "-t", pane_id, "@adeck_hidden")
     tmux("select-pane", "-t", pane_id)
 
 
+def hide_slot(pane_id):
+    """Take a window off the screen; what runs in it carries on. focus() shows it again."""
+    p = next((p for p in panes() if p.id == pane_id and p.slot and p.key), None)
+    if p:
+        tmux("set-option", "-p", "-t", p.id, "@adeck_hidden", "1")
+        apply_layout("auto")
+
+
 def close_slot(pane_id):
-    for opt in ("@adeck_key", "@adeck_label", "@adeck_cwd"):
+    for opt in ("@adeck_key", "@adeck_label", "@adeck_cwd", "@adeck_hidden"):
         tmux("set-option", "-p", "-u", "-t", pane_id, opt)
     tmux("respawn-pane", "-k", "-t", pane_id, idle_cmd())
     apply_layout("auto")
@@ -221,9 +243,11 @@ def focus(slot):
         return
     sb = sidebar(ps)
     p = slots(ps).get(slot)
-    if p and sb and p.window != sb.window:           # parked: show every running window again
-        apply_layout("auto")
-        ps = panes()
-    p = slots(ps).get(slot)
+    if p and sb and p.window != sb.window:           # hidden or parked: back on the screen
+        tmux("set-option", "-p", "-u", "-t", p.id, "@adeck_hidden")
+        shown = sorted(k for k, q in slots(ps).items() if q.key and not q.hidden and q.id != p.id)
+        if len(shown) >= 4:                          # no room: the last window makes way
+            tmux("set-option", "-p", "-t", slots(ps)[shown[-1]].id, "@adeck_hidden", "1")
+        apply_layout("auto")                         # renumbers: from here on only the pane id is right
     if p:
         tmux("select-pane", "-t", p.id)

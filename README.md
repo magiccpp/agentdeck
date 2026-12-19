@@ -17,7 +17,7 @@ A terminal UI for running several AI coding agents side by side on Linux.
  ~/git/webapp              │                               │
  Claude Code · 2026-12-18… │                               │
  :h help  / search  a new  │                               │
- AgentDeck  Tab next window | M-0 sessions | M-1..4 window | M-s split 1-4 | M-z zoom
+ AgentDeck  Tab next | Alt-0 sessions | Alt-1..9 window | Alt-h hide | Alt-s split | Alt-z zoom
 ```
 
 - **Left panel** – vim keys throughout. A Files tab (`gt`) browses folders and
@@ -46,8 +46,7 @@ Running `agentdeck` again re-attaches to the deck if it is still alive.
 To update, run `git pull` in the checkout: the launcher runs straight from it, so
 there is nothing to reinstall. A deck that is running picks the new code up by
 itself within a few seconds (the left panel restarts in place once it is idle;
-agents keep running). Only changes to the tmux key bindings need
-`agentdeck --kill` and a fresh start.
+agents keep running), and it sets the tmux key bindings again when it does.
 
 If the folder you start `agentdeck` in has a `.env` file, its `KEY=VALUE` lines
 become environment variables of the deck and of every agent, shell and editor it
@@ -102,6 +101,7 @@ Windows and leaving
 | --- | --- |
 | `Ctrl-W w` / `2 Ctrl-W w` | go to the next window / window 2 |
 | `Ctrl-W o` or `:only`, `Ctrl-W v` or `:vs`, `:layout 1..4` | force 1 to 4 windows (`:layout auto` goes back to one per running program) |
+| `:hide 2` (`:hide` asks which) | take a window off the screen; what runs in it carries on – see `Alt-h` below |
 | `Ctrl-W c` or `:close 2` | close a window (stops what runs in it) |
 | `:q` or `ZZ` | detach; agents keep running |
 | `:qa!` | stop every agent and quit (`:qa` refuses while agents run) |
@@ -133,7 +133,8 @@ Anywhere (handled by tmux, so they work while an agent or vim has focus):
 | `Tab` | next terminal: left panel → window 1 → 2 … → left panel (a shell or vim keeps `Tab` for itself; leave with `Alt-0..4`) |
 | `Alt-i` | send a real Tab to the program in the window |
 | `Alt-0` | focus the left panel |
-| `Alt-1` … `Alt-4` | focus a window |
+| `Alt-1` … `Alt-9` | focus a window; a hidden one comes back on the screen |
+| `Alt-h` | hide the focused window: the agent keeps running, the other windows take the room. It stays in the Windows list as `(hidden)`; `Alt-N` with its number there, or `Enter` on its session, shows it again |
 | `Alt-s` | cycle 1 → 2 → 3 → 4 windows by hand (the next window opened or closed returns to the automatic split) |
 | `Alt-z` | zoom the focused window to full screen and back |
 | `Alt-q` | detach |
@@ -151,6 +152,10 @@ in the left panel).
 
 - Shrinking the layout never kills a working agent. Its window is parked and shown
   as `(hidden)` in the Windows list; `Alt-N` or a larger layout brings it back.
+- A window hidden with `Alt-h` or `:hide` stays hidden while other windows open and
+  close. Hidden windows do not count towards the four on the screen, so more than
+  four programs can run; showing a hidden one when four are on the screen hides the
+  last of those instead.
 - The right side is split only as far as needed: one window per running agent,
   shell or editor. One is full size, two and three sit side by side, four make a
   2 × 2 grid; opening a fifth asks which window to replace. With nothing running

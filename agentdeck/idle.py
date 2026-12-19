@@ -13,7 +13,7 @@ PANE = os.environ.get("TMUX_PANE", "")
 
 
 def set_opts(key="", label=""):
-    for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", "")):
+    for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", ""), ("@adeck_hidden", "")):
         if val:
             tmux("set-option", "-p", "-t", PANE, opt, val)
         else:
