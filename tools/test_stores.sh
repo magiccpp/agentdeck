@@ -57,6 +57,25 @@ print(s.transcript(a[0]))
 print(s.command("codex", a[0].id))
 print(s.delete(a[0]), "left:", len([x for x in s.load_codex() if x.path.startswith(home)]))
 EOF
+echo "== Copilot 365 synthetic store"
+python3 - $T <<'EOF'
+import json, os, sys
+home = sys.argv[1] + "/m365"; os.makedirs(home + "/chats")
+os.environ["COPILOT_TUI_HOME"] = home; os.environ["XDG_DATA_HOME"] = sys.argv[1] + "/data2"
+def chat(cid, rows, **meta):
+    rows = [dict({"type": "chat", "conversationId": cid, "created": "2026-12-19T08:00:00Z"}, **meta)] + rows
+    open("%s/chats/%s.jsonl" % (home, cid), "w").write("".join(json.dumps(r) + "\n" for r in rows))
+m = lambda role, text: {"type": "message", "role": role, "text": text, "time": "2026-12-19T08:00:05Z"}
+chat("c-0001", [m("user", "When is the next\nboard meeting?"), m("assistant", "On **Tuesday**.")])
+chat("c-0002", [m("user", "hello"), {"type": "title", "title": "Greeting"}], title="first title")
+chat("c-0003", [])                                                                       # nothing asked yet
+from agentdeck import sources as s
+a = sorted(s.load_m365(), key=lambda x: x.id)
+print(len(a), "chats (want 2):", [(x.id, x.title, x.cwd) for x in a])
+print(s.transcript(a[0]))
+print(s.command("m365", a[0].id) or "copilot-tui not installed")
+print(s.delete(a[0]), "left:", len(s.load_m365()))
+EOF
 echo "== layout strings accepted by tmux"
 python3 - <<'EOF'
 import subprocess

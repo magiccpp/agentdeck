@@ -69,7 +69,7 @@ Moving
 | `/text` or `?text` | search title and folder; the list shrinks to the matches |
 | `n` `N` | next / previous match |
 | `Esc` or `:noh` | clear the search |
-| `fc` `fo` `fp` `fu` `fx` `fa` | show only Claude / opencode / coPilot / cUrsor / codeX / all |
+| `fc` `fo` `fp` `fu` `fx` `fm` `fa` | show only Claude / opencode / coPilot / cUrsor / codeX / Copilot 365 (M) / all |
 
 Sessions
 
@@ -78,7 +78,7 @@ Sessions
 | `Enter` | resume the session in a free window (jumps to it if already open) |
 | `a` or `:new [agent] [folder]` | add a new session: pick the agent, then the folder (`Tab` completes) |
 | `:term [folder]` (`:sh`), or `a` then `s` | plain command line in a free window, in the given folder or the selected session's |
-| `a` then `m`, or `:new m365` | Microsoft 365 Copilot chat ([copilot-tui](https://github.com/magiccpp/copilot365-tui)) in a free window, if `copilot-tui` is installed. It is a chat, not a coding agent: it has no entry in the session list and is never closed for being idle |
+| `a` then `m`, or `:new m365` | Microsoft 365 Copilot chat ([copilot-tui](https://github.com/magiccpp/copilot365-tui)) in a free window, if `copilot-tui` is installed. It is a chat, not a coding agent: no folder is asked for, no session can be continued *in* it (`c` on a chat hands it to a coding agent), and it is never closed for being idle. Its chats are listed with an `M` – only the ones kept on this computer, see [below](#copilot-365-chats) |
 | `r` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
 | `m` | star / unstar – starred sessions stay on top |
 | `c` then `c` `o` `p` `u` `x`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot, Cursor or Codex. `c` only asks which agent; nothing starts until the second key, and `Esc` or any other key cancels – see below |
@@ -94,7 +94,7 @@ Deleting – never asks; sessions open in a window are skipped
 | `:d 10` `:3,9d` `:.,$d` `:.,+4d` | ex delete with count or range |
 | `:g/text/d` | delete every shown session whose title or folder contains text |
 | `Space` | tick single rows; `d` then deletes the ticked ones |
-| `u` | undo the last delete (Claude Code, Copilot, Cursor, Codex – not opencode) |
+| `u` | undo the last delete (Claude Code, Copilot, Cursor, Codex, Copilot 365 – not opencode) |
 
 Windows and leaving
 
@@ -223,6 +223,7 @@ Where the history comes from:
 | Copilot CLI | `~/.copilot/session-state/*/` (sessions without messages skipped) | `copilot --resume=ID` |
 | Cursor CLI | `~/.cursor/chats/<md5 of folder>/<id>/store.db` | `cursor-agent --resume ID` |
 | Codex CLI | `sessions/YYYY/MM/DD/rollout-*.jsonl` under `$CODEX_HOME`, `~/.codex` and `~/snap/codex/current` (the snap package keeps its own); sessions without a prompt and sub-agent sessions skipped | `codex resume ID` |
+| Copilot 365 | `chats/*.jsonl` under `$COPILOT_TUI_HOME` or `~/.local/state/copilot-tui` (chats without a message skipped) | `copilot-tui run --resume ID` |
 
 `AGENTDECK_TAB=sidebar` (set when the deck is first started) gives Tab back to the
 agents: it then only moves from the session list into window 1, and you return
@@ -230,6 +231,45 @@ with `Alt-0`. `AGENTDECK_TAB=off` disables the Tab binding entirely.
 
 `AGENTDECK_SOCKET` selects another tmux socket name (a second, independent deck)
 and `AGENTDECK_SIDEBAR` the left panel's width in columns (default 40).
+
+### Copilot 365 chats
+
+Only chats held on this computer are listed. The chats saved in the Microsoft account
+(`copilot-tui chats`) are never fetched: the left panel reads files and nothing else.
+This is the contract between the two programs; copilot-tui writes, agentdeck reads.
+
+**Where.** One file per chat: `<state>/chats/<conversationId>.jsonl`, where `<state>` is
+copilot-tui's state folder (`$COPILOT_TUI_HOME`, else `$XDG_STATE_HOME/copilot-tui`, else
+`~/.local/state/copilot-tui`). Folder mode `0700`, files `0600`, like `tokens.json`.
+
+**What.** One JSON object per line, UTF-8, appended as the chat goes on:
+
+```json
+{"type": "chat", "conversationId": "…", "sessionId": "…", "tier": "work", "created": "2026-12-19T10:00:00Z"}
+{"type": "message", "role": "user", "text": "When is the board meeting?", "time": "2026-12-19T10:00:05Z"}
+{"type": "message", "role": "assistant", "text": "On **Tuesday**.", "time": "2026-12-19T10:00:09Z"}
+{"type": "title", "title": "Board meeting date"}
+```
+
+- The `chat` line comes first and is written with the first prompt, not when the window
+  opens: a chat in which nothing was asked leaves no file.
+- A `message` line is written once per finished turn side: the prompt when it is sent, the
+  reply when it is complete (the final text, as markdown; not the streamed pieces).
+- `title` is optional, may also be a field of the `chat` line, and the last one wins.
+  Without one agentdeck shows the first prompt.
+- agentdeck needs `conversationId`, `created`, `role` and `text`. Anything else
+  (`sessionId`, `tier`, further fields or line types) is for copilot-tui itself to
+  continue the chat, and is ignored here. The file's modification time is the "last used" time.
+- The file name is the conversation id. If Copilot answers with a different id for the
+  conversation, keep the file name and the id of the `chat` line as they were first written.
+
+**Reopening.** `copilot-tui run --resume <conversationId>` shows the saved messages and
+continues that chat (same `conversationId` / `sessionId`, `isStartOfSession=false`). If
+Copilot no longer knows the conversation, it should say so and go on as a new chat in the
+same file, so that the window is not lost. An unknown id is an error with a non-zero exit.
+
+**Deleting** in agentdeck moves the file to `~/.local/share/agentdeck/trash/m365/`; `u`
+moves it back. copilot-tui needs nothing for that.
 
 ## Tests
 

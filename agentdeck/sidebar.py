@@ -20,7 +20,9 @@ HELP = [
     "gg  G  5G  :5              go to row",
     "Enter      resume session",
     "a          new session (a s = shell,",
-    "           a m = Copilot 365 chat)",
+    "           a m = Copilot 365 chat: only",
+    "           chats kept on this computer",
+    "           are listed)",
     ":term [dir]  :sh           new shell",
     "dd  3dd  dj  dG  dgg       delete",
     "V … d      visual select, delete",
@@ -33,7 +35,7 @@ HELP = [
     "  agent: asks which one, Esc cancels",
     "/ ?  n N   search, next, previous",
     "Esc  :noh  clear search",
-    "fc fo fp fu fx   only that agent, fa all",
+    "fc fo fp fu fx fm  only that agent, fa all",
     "Space      select single rows",
     "yy         yank resume command",
     "^L  :e     reload history",
@@ -274,7 +276,7 @@ class Sidebar:
         self.watched = now
         closed = []
         for p in self.panes:
-            if p.key.split(":")[0] not in src.AGENTS:
+            if p.key.split(":")[0] not in src.CODING:      # shells, vim and chats are left alone
                 continue
             try:
                 pid = int(t.tmux("display-message", "-p", "-t", p.id, "#{pane_pid}"))
@@ -382,18 +384,13 @@ class Sidebar:
         if agent == "shell":                # a plain command line, not an agent
             sh = os.environ.get("SHELL") or "/bin/bash"
             return self.launch([sh], cwd, "shell:%d" % (time.time() * 1000), "shell: " + short_path(cwd))
-        if agent in src.TOOLS:              # a chat, not a coding agent: nothing to resume later
-            exe = src.find_bin(agent)
-            if not exe:
-                return self.note("%s is not installed here" % src.TOOLS[agent]["name"])
-            return self.launch([exe], cwd, "%s:%d" % (agent, time.time() * 1000),
-                               "%s: %s" % (agent, src.TOOLS[agent]["name"]))
         argv = src.command(agent)
         if not argv:
             return self.note("%s is not installed here" % src.AGENTS[agent]["name"])
         key = "new:%s:%d" % (agent, time.time() * 1000)
         self.launched[key] = (agent, cwd, time.time())
-        self.launch(argv, cwd, key, "%s: new in %s" % (agent, short_path(cwd)))
+        self.launch(argv, cwd, key, "%s: new chat" % agent if src.AGENTS[agent].get("chat")
+                    else "%s: new in %s" % (agent, short_path(cwd)))
 
     def switch_session(self, s, agent):
         """Continue a session in another agent: it starts with the conversation so far as a file."""
@@ -820,20 +817,20 @@ class Sidebar:
         elif is_cmd("te", "terminal") or is_cmd("sh", "shell"):
             self.start_new("shell", os.path.join(self.base_dir(), os.path.expanduser(arg)))
         elif is_cmd("sw", "switch"):
-            agent = next((a for a in src.ORDER if arg and (a == arg or a.startswith(arg))), None)
+            agent = next((a for a in src.CODING if arg and (a == arg or a.startswith(arg))), None)
             if agent and self.current() and not self.files_tab:
                 self.switch_session(self.current(), agent)
             else:
                 bad()
         elif cmd == "new":
             parts = arg.split(None, 1)
-            agent = next((a for a in src.ORDER + ["shell"] + list(src.TOOLS)
+            agent = next((a for a in src.ORDER + ["shell"]
                           if parts and (a == parts[0] or a.startswith(parts[0]))), None)
             if not parts:
                 self.mode = "new_agent"
             elif not agent:
                 bad()
-            elif len(parts) > 1 or agent in src.TOOLS:
+            elif len(parts) > 1 or src.AGENTS.get(agent, {}).get("chat"):     # a chat has no folder
                 self.start_new(agent, parts[1] if len(parts) > 1 else "~")
             else:
                 s = self.current()
@@ -978,15 +975,14 @@ class Sidebar:
         opt = lambda a: "%s=%s" % (src.AGENTS[a]["tag"].lower(), a)
         if self.mode == "switch_agent":
             cur = self.current()
-            others = [a for a in src.ORDER if not cur or a != cur.agent]
+            others = [a for a in src.CODING if not cur or a != cur.agent]
             missing = [opt(a) for a in others if not src.find_bin(a)]
             line = "Continue in: " + " ".join([opt(a) for a in others if src.find_bin(a)] + ["Esc"])
             if missing:
                 line += "   (not installed: %s)" % " ".join(missing)
         elif self.mode == "new_agent":
             missing = [opt(a) for a in src.ORDER if not src.find_bin(a)]
-            line = "New: " + " ".join([opt(a) for a in src.ORDER if src.find_bin(a)] + ["s=shell"] +
-                                      ["%s=%s" % (v["key"], k) for k, v in src.TOOLS.items() if src.find_bin(k)])
+            line = "New: " + " ".join([opt(a) for a in src.ORDER if src.find_bin(a)] + ["s=shell"])
             if missing:                     # their keys exist too; say why they do nothing here
                 line += "   (not installed: %s)" % " ".join(missing)
         elif self.mode == "new_dir":
@@ -1050,7 +1046,7 @@ class Sidebar:
             self.load_files() if self.files_tab else self.refilter()
         elif m == "switch_agent":                # c was typed: this key names the agent
             self.mode = "list"
-            pick = next((a for a in src.ORDER if isinstance(ch, str)
+            pick = next((a for a in src.CODING if isinstance(ch, str)
                          and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
             s = self.current()
             if pick and s and pick == s.agent:
@@ -1063,9 +1059,8 @@ class Sidebar:
                          and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
             if ch in ("s", "S"):
                 pick = "shell"
-            tool = next((k for k, v in src.TOOLS.items() if isinstance(ch, str) and ch.lower() == v["key"]), None)
-            if tool:                                 # no folder to ask for: it does not work on files
-                self.start_new(tool, "~")
+            if pick and pick != "shell" and src.AGENTS[pick].get("chat") and src.find_bin(pick):
+                self.start_new(pick, "~")            # no folder to ask for: it does not work on files
             elif pick == "shell" or pick and src.find_bin(pick):
                 s = self.current()
                 self.new_agent, self.mode = pick, "new_dir"

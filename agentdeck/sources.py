@@ -23,8 +23,12 @@ AGENTS = {
     "copilot":  {"name": "Copilot CLI", "tag": "P", "bins": ["copilot"]},
     "cursor":   {"name": "Cursor CLI",  "tag": "U", "bins": ["cursor-agent", "agent"]},
     "codex":    {"name": "Codex CLI",   "tag": "X", "bins": ["codex"]},
+    # copilot-tui (github.com/magiccpp/copilot365-tui): a chat with Microsoft 365 Copilot, not a
+    # coding agent. It has no folder, and a session cannot be continued *in* it.
+    "m365":     {"name": "Copilot 365", "tag": "M", "bins": ["copilot-tui"], "chat": True},
 }
-ORDER = ["claude", "opencode", "copilot", "cursor", "codex"]
+ORDER = ["claude", "opencode", "copilot", "cursor", "codex", "m365"]
+CODING = [a for a in ORDER if not AGENTS[a].get("chat")]
 
 
 @dataclass
@@ -60,6 +64,12 @@ def copilot_dir():
     return os.environ.get("COPILOT_HOME") or os.path.join(HOME, ".copilot")
 
 
+def m365_dir():
+    """Where copilot-tui keeps its state (its own rule: COPILOT_TUI_HOME, else XDG state)."""
+    return os.environ.get("COPILOT_TUI_HOME") and os.path.expanduser(os.environ["COPILOT_TUI_HOME"]) \
+        or os.path.join(_xdg("XDG_STATE_HOME", ".local/state"), "copilot-tui")
+
+
 def cursor_dir():
     return os.environ.get("CURSOR_CONFIG_DIR") or os.path.join(HOME, ".cursor")
 
@@ -92,11 +102,6 @@ def config_dir():
 _bin_cache = {}
 
 
-# Windows that run a program which is not a coding agent: no history, no folder of its own.
-# copilot-tui (github.com/magiccpp/copilot365-tui) is a chat with Microsoft 365 Copilot.
-TOOLS = {"m365": {"name": "Copilot 365", "key": "m", "bins": ["copilot-tui"]}}
-
-
 def _bins(agent):
     """Every installed executable of the agent, the one the shell would run first."""
     extra = [os.path.join(HOME, ".local/bin"), os.path.join(HOME, ".opencode/bin"),
@@ -104,7 +109,7 @@ def _bins(agent):
              os.path.join(HOME, ".local/node/bin"), "/usr/local/bin", "/snap/bin"]
     extra += sorted(glob.glob(os.path.join(HOME, ".nvm/versions/node/*/bin")), reverse=True)
     out = []
-    for name in (AGENTS.get(agent) or TOOLS[agent])["bins"]:
+    for name in AGENTS[agent]["bins"]:
         for d in os.environ.get("PATH", "").split(os.pathsep) + extra:
             p = os.path.join(d, name)
             if d and p not in out and os.path.isfile(p) and os.access(p, os.X_OK):
@@ -147,6 +152,8 @@ def command(agent, sid=None, prompt=None, path=""):
         return [exe, "--resume=" + sid]    # the separate-argument form is not accepted
     if agent == "codex":
         return [exe, "resume", sid]
+    if agent == "m365":
+        return [exe, "run", "--resume", sid]
     return [exe, "--resume", sid]      # claude, cursor
 
 
@@ -456,6 +463,60 @@ def load_codex():
     return out
 
 
+# ---------------------------------------------------------------- Copilot 365 (copilot-tui)
+#
+# Only chats held on this computer are listed: copilot-tui writes one file per chat to
+# <state>/chats/<conversationId>.jsonl. The chats saved in the Microsoft account are not read.
+#   {"type": "chat", "conversationId": "...", "title": "...", "created": "2026-12-19T10:00:00Z", ...}
+#   {"type": "message", "role": "user" | "assistant", "text": "...", "time": "..."}
+#   {"type": "title", "title": "..."}              (optional, the last one wins)
+
+def _m365_lines(path):
+    with open(path, errors="replace") as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(d, dict):
+                yield d
+
+
+def _m365_parse(path):
+    sid = os.path.basename(path)[:-6]
+    title = first = ""
+    created, turns = 0.0, 0
+    for d in _m365_lines(path):
+        t = d.get("type")
+        if t == "chat":
+            sid = str(d.get("conversationId") or sid)
+            title = d.get("title") or title
+            created = _iso(d.get("created"))
+        elif t == "title":
+            title = d.get("title") or title
+        elif t == "message" and str(d.get("text") or "").strip():
+            turns += 1
+            if not first and d.get("role") == "user":
+                first = d["text"]
+    return {"id": sid, "title": _one_line(title or first), "created": created, "empty": not turns}
+
+
+def load_m365():
+    out = []
+    for path, st, ent in _cached("m365-cache.json", glob.glob(os.path.join(m365_dir(), "chats", "*.jsonl")),
+                                 _m365_parse):
+        if not ent["empty"]:                # nothing was asked yet
+            out.append(Session("m365", ent["id"], ent["title"] or "(untitled)", "", st.st_mtime,
+                               ent["created"] or st.st_mtime, path))
+    return out
+
+
+def _transcript_m365(s):
+    for d in _m365_lines(s.path):
+        if d.get("type") == "message":
+            yield ("user" if d.get("role") == "user" else "assistant"), str(d.get("text") or "")
+
+
 # ---------------------------------------------------------------- transcript / handoff
 
 def _short(x, limit):
@@ -594,7 +655,7 @@ def transcript(s):
     """[(role, text)] of a session: what was said, with tool calls reduced to one line each."""
     fn = {"claude": _transcript_claude, "opencode": _transcript_opencode,
           "copilot": _transcript_copilot, "cursor": _transcript_cursor,
-          "codex": _transcript_codex}[s.agent]
+          "codex": _transcript_codex, "m365": _transcript_m365}[s.agent]
     out = []
     for role, text in fn(s):
         text = text.strip()
@@ -649,7 +710,7 @@ def load_all():
     """All sessions plus a dict of per-agent error strings."""
     sessions, errors = [], {}
     for agent, fn in (("claude", load_claude), ("opencode", load_opencode), ("copilot", load_copilot),
-                      ("codex", load_codex)):
+                      ("codex", load_codex), ("m365", load_m365)):
         try:
             sessions += fn()
         except Exception as e:           # one broken store must not hide the others
