@@ -176,6 +176,7 @@ class Sidebar:
         self.visual = None                  # key of the row where V was pressed
         self.undo = []                      # batches of trashed sessions, newest last
         self.handoff = {}                   # placeholder key -> title to give the session once it exists
+        self.drop_typed = False             # keys typed during a delete are thrown away
         self.launched = {}                  # placeholder key -> (agent, cwd, time) of new sessions
         self.watched = 0                    # when the windows were last checked for being idle
         self.slides = {}                    # place -> (text, time it started to slide)
@@ -607,6 +608,7 @@ class Sidebar:
     def delete_list(self, targets):
         """Delete sessions; ones open in a window are skipped. File-backed ones can be undone."""
         open_keys = {p.key for p in self.panes if p.key}
+        self.drop_typed = True              # see the main loop
         done = failed = skipped = 0
         last_err = ""
         batch = []
@@ -1352,6 +1354,10 @@ class Sidebar:
             self.watch_idle()
             if time.time() - self.last_load > (3 if self.fresh() else 15):
                 self.reload()
+            if self.drop_typed:             # a held dd repeats faster than sessions are deleted: what
+                self.drop_typed = False     # piled up meanwhile was typed at a list that has changed
+                self.draw()                 # since, and would go on deleting after the key is let go
+                curses.flushinp()
 
 
 def code_stamp():
