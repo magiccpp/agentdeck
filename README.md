@@ -78,6 +78,7 @@ Sessions
 | `Enter` | resume the session in a free window (jumps to it if already open) |
 | `a` or `:new [agent] [folder]` | add a new session: pick the agent, then the folder (`Tab` completes) |
 | `:term [folder]` (`:sh`), or `a` then `s` | plain command line in a free window, in the given folder or the selected session's |
+| `a` then `m`, or `:new m365` | Microsoft 365 Copilot chat ([copilot-tui](https://github.com/magiccpp/copilot365-tui)) in a free window, if `copilot-tui` is installed. It is a chat, not a coding agent: it has no entry in the session list and is never closed for being idle |
 | `r` | rename (`Ctrl-U` clears, `Ctrl-W` deletes a word; empty name restores the title) |
 | `m` | star / unstar – starred sessions stay on top |
 | `c` then `c` `o` `p` `u` `x`, or `:switch agent` | continue the selected session in Claude Code, opencode, Copilot, Cursor or Codex. `c` only asks which agent; nothing starts until the second key, and `Esc` or any other key cancels – see below |

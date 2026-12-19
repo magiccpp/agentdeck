@@ -19,7 +19,8 @@ HELP = [
     "j k  ^F ^B ^D ^U  H M L    move",
     "gg  G  5G  :5              go to row",
     "Enter      resume session",
-    "a          new session (a s = shell)",
+    "a          new session (a s = shell,",
+    "           a m = Copilot 365 chat)",
     ":term [dir]  :sh           new shell",
     "dd  3dd  dj  dG  dgg       delete",
     "V … d      visual select, delete",
@@ -381,6 +382,12 @@ class Sidebar:
         if agent == "shell":                # a plain command line, not an agent
             sh = os.environ.get("SHELL") or "/bin/bash"
             return self.launch([sh], cwd, "shell:%d" % (time.time() * 1000), "shell: " + short_path(cwd))
+        if agent in src.TOOLS:              # a chat, not a coding agent: nothing to resume later
+            exe = src.find_bin(agent)
+            if not exe:
+                return self.note("%s is not installed here" % src.TOOLS[agent]["name"])
+            return self.launch([exe], cwd, "%s:%d" % (agent, time.time() * 1000),
+                               "%s: %s" % (agent, src.TOOLS[agent]["name"]))
         argv = src.command(agent)
         if not argv:
             return self.note("%s is not installed here" % src.AGENTS[agent]["name"])
@@ -820,14 +827,14 @@ class Sidebar:
                 bad()
         elif cmd == "new":
             parts = arg.split(None, 1)
-            agent = next((a for a in src.ORDER + ["shell"]
+            agent = next((a for a in src.ORDER + ["shell"] + list(src.TOOLS)
                           if parts and (a == parts[0] or a.startswith(parts[0]))), None)
             if not parts:
                 self.mode = "new_agent"
             elif not agent:
                 bad()
-            elif len(parts) > 1:
-                self.start_new(agent, parts[1])
+            elif len(parts) > 1 or agent in src.TOOLS:
+                self.start_new(agent, parts[1] if len(parts) > 1 else "~")
             else:
                 s = self.current()
                 self.new_agent, self.mode = agent, "new_dir"
@@ -978,7 +985,8 @@ class Sidebar:
                 line += "   (not installed: %s)" % " ".join(missing)
         elif self.mode == "new_agent":
             missing = [opt(a) for a in src.ORDER if not src.find_bin(a)]
-            line = "New: " + " ".join([opt(a) for a in src.ORDER if src.find_bin(a)] + ["s=shell"])
+            line = "New: " + " ".join([opt(a) for a in src.ORDER if src.find_bin(a)] + ["s=shell"] +
+                                      ["%s=%s" % (v["key"], k) for k, v in src.TOOLS.items() if src.find_bin(k)])
             if missing:                     # their keys exist too; say why they do nothing here
                 line += "   (not installed: %s)" % " ".join(missing)
         elif self.mode == "new_dir":
@@ -1055,7 +1063,10 @@ class Sidebar:
                          and ch.lower() == src.AGENTS[a]["tag"].lower()), None)
             if ch in ("s", "S"):
                 pick = "shell"
-            if pick == "shell" or pick and src.find_bin(pick):
+            tool = next((k for k, v in src.TOOLS.items() if isinstance(ch, str) and ch.lower() == v["key"]), None)
+            if tool:                                 # no folder to ask for: it does not work on files
+                self.start_new(tool, "~")
+            elif pick == "shell" or pick and src.find_bin(pick):
                 s = self.current()
                 self.new_agent, self.mode = pick, "new_dir"
                 self.text = short_path(self.base_dir())
@@ -1312,6 +1323,7 @@ class Sidebar:
                                          ("codex", 149 if many else curses.COLOR_GREEN),
                                          ("star", 220 if many else curses.COLOR_YELLOW),
                                          ("open", curses.COLOR_GREEN), ("shell", curses.COLOR_GREEN),
+                                         ("m365", 39 if many else curses.COLOR_CYAN),
                                          ("edit", curses.COLOR_GREEN)), 1):
             curses.init_pair(i, fg, -1)
             self.color[name] = curses.color_pair(i)

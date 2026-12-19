@@ -92,6 +92,11 @@ def config_dir():
 _bin_cache = {}
 
 
+# Windows that run a program which is not a coding agent: no history, no folder of its own.
+# copilot-tui (github.com/magiccpp/copilot365-tui) is a chat with Microsoft 365 Copilot.
+TOOLS = {"m365": {"name": "Copilot 365", "key": "m", "bins": ["copilot-tui"]}}
+
+
 def _bins(agent):
     """Every installed executable of the agent, the one the shell would run first."""
     extra = [os.path.join(HOME, ".local/bin"), os.path.join(HOME, ".opencode/bin"),
@@ -99,7 +104,7 @@ def _bins(agent):
              os.path.join(HOME, ".local/node/bin"), "/usr/local/bin", "/snap/bin"]
     extra += sorted(glob.glob(os.path.join(HOME, ".nvm/versions/node/*/bin")), reverse=True)
     out = []
-    for name in AGENTS[agent]["bins"]:
+    for name in (AGENTS.get(agent) or TOOLS[agent])["bins"]:
         for d in os.environ.get("PATH", "").split(os.pathsep) + extra:
             p = os.path.join(d, name)
             if d and p not in out and os.path.isfile(p) and os.access(p, os.X_OK):
