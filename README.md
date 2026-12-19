@@ -147,6 +147,7 @@ Anywhere (handled by tmux, so they work while an agent or vim has focus):
 | `Alt-1` … `Alt-9` | focus a window; a hidden one comes back on the screen |
 | `Alt-h` | hide the focused window: the agent keeps running, the other windows take the room. It stays in the Windows list as `(hidden)`; `Alt-N` with its number there, or `Enter` on its session, shows it again |
 | `Alt-s` | cycle 1 → 2 → 3 → 4 windows by hand (the next window opened or closed returns to the automatic split) |
+| `Alt-\` | put the left panel away, so the agent windows get its width, and bring it back (`:side` does the same; `Alt-0` also brings it back) |
 | `Alt-z` | zoom the focused window to full screen and back |
 | `Alt-q` | detach |
 

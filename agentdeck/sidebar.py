@@ -67,6 +67,7 @@ HELP = [
     "",
     "Anywhere: Tab next window, Alt-0..9,",
     "Alt-h hide, Alt-s layout, Alt-z zoom,",
+    "Alt-\\ this panel away / back (Alt-0 too),",
     "Alt-i real Tab, Alt-q detach",
 ]
 
@@ -946,6 +947,8 @@ class Sidebar:
             t.apply_layout(1)
         elif is_cmd("sp", "split") or is_cmd("vs", "vsplit"):
             t.apply_layout(2)
+        elif cmd in ("side", "sidebar"):              # the same as Alt-\
+            t.toggle_side()
         elif cmd == "layout" and arg in ("1", "2", "3", "4"):
             t.apply_layout(int(arg))
         elif cmd == "layout" and arg in ("", "auto"):
@@ -992,6 +995,9 @@ class Sidebar:
         dim, bold = curses.A_DIM, curses.A_BOLD
         y = 0
         self.sliding = False
+        if w < 12:                          # put away with Alt-\: a strip, nothing to draw in
+            scr.refresh()
+            return
 
         # agent windows
         sb = t.sidebar(self.panes)

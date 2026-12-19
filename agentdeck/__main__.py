@@ -9,7 +9,7 @@ import sys
 from . import __version__
 from . import tmuxctl as t
 
-KEYS = " Tab next | Alt-0 sessions | Alt-1..9 window | Alt-h hide | Alt-s split | Alt-z zoom | Alt-q detach "
+KEYS = " Tab next | Alt-0 sessions | Alt-1..9 window | Alt-h hide | Alt-\\ panel | Alt-s split | Alt-z zoom | Alt-q detach "
 
 
 def read_dotenv(path=".env"):
@@ -124,6 +124,7 @@ def configure():
                "run-shell -b '%s'" % ctl("next"), "send-keys Tab")
     t.tmux("bind-key", "-n", "M-i", "send-keys", "Tab")
     t.tmux("bind-key", "-n", "M-s", "run-shell", "-b", ctl("cycle"))
+    t.tmux("bind-key", "-n", "M-\\", "run-shell", "-b", ctl("side"))     # left panel away / back
     t.tmux("bind-key", "-n", "M-z", "resize-pane", "-Z")
     t.tmux("bind-key", "-n", "M-q", "detach-client")
     for hook in ("client-resized", "client-attached"):

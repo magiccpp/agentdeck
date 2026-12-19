@@ -94,7 +94,7 @@ def slot_order(n):
 
 def layout_string(W, H, n, side=SIDEBAR_WIDTH):
     """tmux custom layout: sidebar on the left, n agent windows on the right."""
-    side = max(12, min(side, W // 3))
+    side = max(12, min(side, W // 3)) if side > 1 else 1      # 1: the left panel is put away (Alt-\\)
     x0, R = side + 1, W - side - 1
     leaf = lambda w, h, x, y: "%dx%d,%d,%d,0" % (w, h, x, y)
 
@@ -117,6 +117,25 @@ def layout_string(W, H, n, side=SIDEBAR_WIDTH):
         right = ",".join(cells)
     body = "%dx%d,0,0{%s,%s}" % (W, H, leaf(side, H, 0, 0), right)
     return "%04x,%s" % (_csum(body), body)
+
+
+def side_hidden():
+    return tmux("show-option", "-gqv", "@adeck_side_hidden") == "1"
+
+
+def toggle_side(show=None):
+    """Alt-\\: put the left panel away (a strip one cell wide is what tmux leaves of it) or bring
+    it back. Away, the agent windows have its width; the panel itself keeps running."""
+    hide = side_hidden() if show is None else show
+    hide = not hide
+    if hide == side_hidden():
+        return
+    tmux("set-option", "-g", "@adeck_side_hidden", "1" if hide else "0")
+    apply_layout()
+    if not hide:
+        sb = sidebar()
+        if sb:
+            tmux("select-pane", "-t", sb.id)
 
 
 def apply_layout(n=None, extra=0):
@@ -186,9 +205,14 @@ def apply_layout(n=None, extra=0):
                         continue
                     tmux("set-option", "-p", "-t", new, "@adeck_slot", str(k))
                     prev = new
-        tmux("select-layout", "-t", sb.window, layout_string(W, H, n))
-        tmux("select-pane", "-t", active if tmux("display-message", "-p", "-t", active, "#{window_id}")
-             == sb.window else sb.id)
+        away = side_hidden()
+        tmux("select-layout", "-t", sb.window, layout_string(W, H, n, 1 if away else SIDEBAR_WIDTH))
+        if tmux("display-message", "-p", "-t", active, "#{window_id}") != sb.window:
+            active = sb.id
+        if away and active == sb.id:             # nothing to type at in a panel that is away
+            first = [p.id for p in sorted(panes(), key=lambda p: p.slot or 99) if p.slot and p.window == sb.window]
+            active = first[0] if first else sb.id
+        tmux("select-pane", "-t", active)
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
@@ -267,7 +291,9 @@ def focus_next():
     sb = sidebar(ps)
     if not sb:
         return
-    ring = [sb] + [p for _k, p in sorted(slots(ps).items()) if p.window == sb.window]
+    ring = ([] if side_hidden() else [sb]) + [p for _k, p in sorted(slots(ps).items()) if p.window == sb.window]
+    if not ring:
+        return
     cur = next((i for i, p in enumerate(ring) if p.active), -1)
     tmux("select-pane", "-t", ring[(cur + 1) % len(ring)].id)
 
@@ -277,7 +303,9 @@ def focus(slot):
     ps = panes()
     if slot == 0:
         sb = sidebar(ps)
-        if sb:
+        if side_hidden():                            # Alt-0 on a panel that is away brings it back
+            toggle_side(show=True)
+        elif sb:
             tmux("select-pane", "-t", sb.id)
         return
     sb = sidebar(ps)
