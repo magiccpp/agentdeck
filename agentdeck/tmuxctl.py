@@ -263,6 +263,7 @@ def run_in_slot(pane_id, argv, cwd, key, label):
         shlex.quote(exe_dir), agent_env(argv), " ".join(shlex.quote(a) for a in argv + agent_args(argv)),
         idle_cmd() + ' "$?"')
     tmux("respawn-pane", "-k", "-t", pane_id, "-c", cwd, cmd)
+    tmux("clear-history", "-t", pane_id)        # the placeholder's redraws are not the agent's scrollback
     for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", cwd)):
         tmux("set-option", "-p", "-t", pane_id, opt, val)
     for opt in ("@adeck_hidden", "@adeck_quiet"):
