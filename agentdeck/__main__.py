@@ -9,7 +9,7 @@ import sys
 from . import __version__
 from . import tmuxctl as t
 
-KEYS = " Tab next | Alt-0 sessions | Alt-1..9 window | Alt-h hide | Alt-\\ panel | Alt-s split | Alt-z zoom | Alt-q detach "
+KEYS = " Alt-n next | Alt-0 sessions | Alt-1..9 window | Alt-h hide | Alt-\\ panel | Alt-s split | Alt-z zoom | Alt-q detach "
 
 
 def read_dotenv(path=".env"):
@@ -110,19 +110,9 @@ def configure():
     # Alt-h takes the focused window off the screen; what runs in it carries on
     t.tmux("bind-key", "-n", "M-h", "if-shell", "-F", "#{@adeck_key}",
            "run-shell -b '%s #{pane_id}'" % ctl("hide"), "send-keys M-h")
-    # Tab walks sessions -> window 1 -> 2 ... ; Alt-i sends a real Tab to the agent.
-    # AGENTDECK_TAB=sidebar keeps Tab for the agents and only leaves the session list with it.
-    # The sidebar sets @adeck_typing while it needs Tab itself (folder completion).
-    if os.environ.get("AGENTDECK_TAB", "all") == "sidebar":
-        steal = "#{&&:#{!=:#{@adeck_role},},#{!=:#{@adeck_typing},1}}"
-    else:
-        steal = "#{!=:#{@adeck_typing},1}"
-    # A shell and vim need Tab themselves (completion, indenting): leave them with Alt-0..4.
-    steal = "#{&&:%s,#{!=:#{m/r:^(shell|edit):,#{@adeck_key}},1}}" % steal
-    if os.environ.get("AGENTDECK_TAB") != "off":
-        t.tmux("bind-key", "-n", "Tab", "if-shell", "-F", steal,
-               "run-shell -b '%s'" % ctl("next"), "send-keys Tab")
-    t.tmux("bind-key", "-n", "M-i", "send-keys", "Tab")
+    # Alt-n walks sessions -> window 1 -> 2 ... Tab is never taken: the agents use it
+    # themselves (Claude Code changes the effort with it, shells complete with it).
+    t.tmux("bind-key", "-n", "M-n", "run-shell", "-b", ctl("next"))
     t.tmux("bind-key", "-n", "M-s", "run-shell", "-b", ctl("cycle"))
     t.tmux("bind-key", "-n", "M-\\", "run-shell", "-b", ctl("side"))     # left panel away / back
     t.tmux("bind-key", "-n", "M-z", "resize-pane", "-Z")

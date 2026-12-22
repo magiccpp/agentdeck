@@ -17,7 +17,7 @@ A terminal UI for running several AI coding agents side by side on Linux.
  ~/git/webapp              │                               │
  Claude Code · 2026-12-18… │                               │
  :h help  / search  a new  │                               │
- AgentDeck  Tab next | Alt-0 sessions | Alt-1..9 window | Alt-h hide | Alt-s split | Alt-z zoom
+ AgentDeck  Alt-n next | Alt-0 sessions | Alt-1..9 window | Alt-h hide | Alt-s split | Alt-z zoom
 ```
 
 - **Left panel** – vim keys throughout. A Files tab (`gt`) browses folders and
@@ -141,8 +141,7 @@ Anywhere (handled by tmux, so they work while an agent or vim has focus):
 
 | Key | Action |
 | --- | --- |
-| `Tab` | next terminal: left panel → window 1 → 2 … → left panel (a shell or vim keeps `Tab` for itself; leave with `Alt-0..4`) |
-| `Alt-i` | send a real Tab to the program in the window |
+| `Alt-n` | next terminal: left panel → window 1 → 2 … → left panel. `Tab` is never taken; it always goes to the program in the window |
 | `Alt-0` | focus the left panel |
 | `Alt-1` … `Alt-9` | focus a window; a hidden one comes back on the screen |
 | `Alt-h` | hide the focused window: the agent keeps running, the other windows take the room. It stays in the Windows list as `(hidden)`; `Alt-N` with its number there, or `Enter` on its session, shows it again |
@@ -157,7 +156,7 @@ double-click to open. Hold `Shift` to select text with the terminal.
 Where it differs from vim, on purpose: `/` filters the list instead of jumping,
 `r` renames, `c` and an agent letter hand the session to another agent, `a` adds a new session (not `o` or `O`:
 they are too easy to mix up with `o` for opencode), `m` takes no mark letter,
-`f` takes an agent letter, and plain `Tab` changes window (`Ctrl-W w` also works
+`f` takes an agent letter, and `Alt-n` changes window (`Ctrl-W w` also works
 in the left panel).
 
 ## Behaviour worth knowing
@@ -267,10 +266,6 @@ Where the history comes from:
 | Codex CLI | `sessions/YYYY/MM/DD/rollout-*.jsonl` under `$CODEX_HOME`, `~/.codex` and `~/snap/codex/current` (the snap package keeps its own); sessions without a prompt and sub-agent sessions skipped | `codex resume ID` |
 | Perplexity | `runtime/*/transcripts/<id>.jsonl` under `~/.perplexity/computer` (`$PPLX_HOME` in place of the home folder) | `perplexity --resume ID` |
 | Copilot 365 | `chats/*.jsonl` under `$COPILOT_TUI_HOME` or `~/.local/state/copilot-tui` (chats without a message skipped) | `copilot-tui run --resume ID` |
-
-`AGENTDECK_TAB=sidebar` (set when the deck is first started) gives Tab back to the
-agents: it then only moves from the session list into window 1, and you return
-with `Alt-0`. `AGENTDECK_TAB=off` disables the Tab binding entirely.
 
 `AGENTDECK_SOCKET` selects another tmux socket name (a second, independent deck)
 and `AGENTDECK_SIDEBAR` the left panel's width in columns (default 40).

@@ -287,7 +287,7 @@ def close_slot(pane_id):
 
 
 def focus_next():
-    """Tab: sidebar -> window 1 -> 2 ... -> sidebar (visible windows only)."""
+    """Alt-n: sidebar -> window 1 -> 2 ... -> sidebar (visible windows only)."""
     ps = panes()
     sb = sidebar(ps)
     if not sb:

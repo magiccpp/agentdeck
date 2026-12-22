@@ -65,10 +65,10 @@ HELP = [
     "  m favourite (stays on top)  :fav",
     ":e file  :Ex dir  :cd dir",
     "",
-    "Anywhere: Tab next window, Alt-0..9,",
+    "Anywhere: Alt-n next window, Alt-0..9,",
     "Alt-h hide, Alt-s layout, Alt-z zoom,",
     "Alt-\\ this panel away / back (Alt-0 too),",
-    "Alt-i real Tab, Alt-q detach",
+    "Alt-q detach",
 ]
 
 # these used to hand the session over at once, which was too easy to do by mistake:
@@ -1494,7 +1494,7 @@ class Sidebar:
             self.mode = "help"
         elif ch == "q":
             self.note("Type  :q  to detach,  :qa!  to stop all", 6)
-        elif ch in ("\t", curses.KEY_BTAB):                  # only arrives with AGENTDECK_TAB=off
+        elif ch in ("\t", curses.KEY_BTAB):                  # next / previous agent filter
             opts = [None] + src.ORDER
             self.set_filter(opts[(opts.index(self.agent_filter) + (1 if ch == "\t" else -1)) % len(opts)])
 
