@@ -28,6 +28,17 @@ def tmux(*args):
     return r.stdout.rstrip("\n") if r.returncode == 0 else ""
 
 
+def tmux_seq(cmds):
+    """Run several tmux commands as one: the server applies them in one go, so a pane that is
+    moved or resized more than once on the way is told its final size only. True if all ran."""
+    if not cmds:
+        return True
+    args = []
+    for c in cmds:
+        args += list(c) + [";"]
+    return subprocess.run(["tmux", "-L", SOCK] + args[:-1], capture_output=True, text=True).returncode == 0
+
+
 def pycmd(module, *args):
     """Shell command that runs one of agentdeck's modules against this server."""
     return "env PYTHONPATH=%s AGENTDECK_SOCKET=%s %s -m %s %s" % (
@@ -175,38 +186,48 @@ def apply_layout(n=None, extra=0):
             if p.hidden and k <= n:
                 tmux("set-option", "-p", "-u", "-t", p.id, "@adeck_hidden")
 
-        for k, p in list(sl.items()):
-            if k <= n:
-                continue
-            if not p.key:                        # empty window: just drop it
-                tmux("kill-pane", "-t", p.id)
-                del sl[k]
-            elif p.window == sb.window:          # still working: park it out of sight
-                tmux("break-pane", "-d", "-s", p.id)
-
         size = tmux("display-message", "-p", "-t", sb.window, "#{window_width} #{window_height}").split()
         if len(size) != 2:
             return
         W, H = int(size[0]), int(size[1])
-        want = slot_order(n)
-        shown = [p.slot for p in sorted(ps, key=lambda p: p.index)
-                 if p.window == sb.window and p.slot and p.slot <= n and p.slot in sl]
-        if shown != want:
-            for k in shown:
-                tmux("break-pane", "-d", "-s", sl[k].id)
-            prev = sb.id
-            for k in want:
-                if k in sl:
-                    tmux("join-pane", "-d", "-h", "-s", sl[k].id, "-t", prev)
-                    prev = sl[k].id
-                else:
-                    new = tmux("split-window", "-d", "-h", "-t", prev, "-P", "-F", "#{pane_id}", idle_cmd())
-                    if not new:
-                        continue
-                    tmux("set-option", "-p", "-t", new, "@adeck_slot", str(k))
-                    prev = new
         away = side_hidden()
-        tmux("select-layout", "-t", sb.window, layout_string(W, H, n, 1 if away else SIDEBAR_WIDTH))
+
+        # Every resize makes an agent draw its conversation again (opencode scrolls through all of
+        # it), so the windows that stay are touched as little as possible: nothing leaves the
+        # screen to be put back, and all the moves reach tmux as one command.
+        want = slot_order(n)
+        pid = {k: p.id for k, p in sl.items()}
+        busy = {k for k, p in sl.items() if p.key}
+        pos = [p.slot for p in sorted(ps, key=lambda p: p.index) if p.window == sb.window and p.slot]
+        for k in want:                           # a missing window is made out of sight first
+            if k not in pid:
+                new = tmux("new-window", "-d", "-t", SESSION + ":", "-P", "-F", "#{pane_id}", idle_cmd())
+                if new:
+                    tmux("set-option", "-p", "-t", new, "@adeck_slot", str(k))
+                    pid[k] = new
+        want = [k for k in want if k in pid]
+        cmds = [("kill-pane", "-t", pid[k]) for k in pid if k not in want and k not in busy and k not in pos]
+        out = [k for k in pos if k not in want]
+        inn = [k for k in want if k not in pos]
+        for o, i in zip(out, inn):               # one in for one out: they trade places, nobody else moves
+            cmds.append(("swap-pane", "-d", "-s", pid[i], "-t", pid[o]))
+            pos[pos.index(o)] = i
+            if o not in busy:
+                cmds.append(("kill-pane", "-t", pid[o]))
+        for o in out[len(inn):]:                 # empty: drop it; still working: park it out of sight
+            cmds.append(("break-pane", "-d", "-s", pid[o]) if o in busy else ("kill-pane", "-t", pid[o]))
+            pos.remove(o)
+        for i in inn[len(out):]:
+            cmds.append(("join-pane", "-d", "-h", "-s", pid[i], "-t", pid[pos[-1]] if pos else sb.id))
+            pos.append(i)
+        for at, k in enumerate(want):
+            if pos[at] != k:
+                j = pos.index(k)
+                cmds.append(("swap-pane", "-d", "-s", pid[pos[at]], "-t", pid[k]))
+                pos[at], pos[j] = pos[j], pos[at]
+        layout = ("select-layout", "-t", sb.window, layout_string(W, H, n, 1 if away else SIDEBAR_WIDTH))
+        if not tmux_seq(cmds + [layout]):
+            tmux(*layout)                        # whatever went wrong, the next call starts from what is there
         if tmux("display-message", "-p", "-t", active, "#{window_id}") != sb.window:
             active = sb.id
         if away and active == sb.id:             # nothing to type at in a panel that is away

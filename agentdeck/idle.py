@@ -36,7 +36,7 @@ def draw(note):
              "Enter here opens a shell."]
     if note:
         lines += ["", note]
-    out = ["\033[2J\033[H\033[?25l"]
+    out = ["\033[2J\033[H\033[?25l"]          # on the alternate screen: nothing goes into the scrollback
     top = max(0, (rows - len(lines)) // 2)
     for i, l in enumerate(lines):
         style = "\033[1m" if i == 0 else "\033[2m"
@@ -54,6 +54,7 @@ def main():
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     while True:
+        sys.stdout.write("\033[?1049h")
         tty.setcbreak(fd)
         try:
             draw(note)
@@ -62,7 +63,7 @@ def main():
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, saved)
         if ch in (b"\r", b"\n"):
-            sys.stdout.write("\033[2J\033[H\033[?25h")
+            sys.stdout.write("\033[?1049l\033[2J\033[H\033[?25h")
             sys.stdout.flush()
             set_opts("shell:%s" % PANE, "shell")
             subprocess.call([os.environ.get("SHELL", "/bin/bash")])
