@@ -81,7 +81,8 @@ to resume it, **+ New** to start one, a window to see and use it:
   moves), **open**, or **quiet** and for how long. **Active** shows only those.
 - The field at the bottom sends a message and Enter. **Live** sends every key as it is typed
   instead (vim, menus, the left panel). The buttons above it are the keys a phone does not have;
-  **Ctrl** goes with the next letter.
+  **Shift** and **Ctrl** go with the next key. **⇧Tab** is Shift-Tab in one tap: it goes to the
+  agent's next mode (manual, accept edits, plan, auto in Claude Code).
 - The microphone writes what you say into the field; read it, then **Send**. The button beside it
   chooses the language: 中 (Chinese), SV (Swedish), EN (English), also while you speak. It uses the
   browser's own speech recognition (Safari, Chrome), which may send the sound to Apple or Google.

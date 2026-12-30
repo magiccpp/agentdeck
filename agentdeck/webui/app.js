@@ -317,21 +317,34 @@ async function flush() {
   sending = false;
 }
 const text = $("text");
-let live = false, ctrl = false, before = "";
+let live = false, ctrl = false, shift = false, before = "";
 function setLive(on) {
   if (on && hearing) hush();
   live = on; $("live").setAttribute("aria-pressed", on); $("view").classList.toggle("live", on);
   text.value = before = ""; text.placeholder = on ? "Every key goes straight to the window" : "Message or command"; $("send").hidden = on; grow();
 }
 function setCtrl(on) { ctrl = on; $("ctrl").setAttribute("aria-pressed", on); }
+function setShift(on) { shift = on; $("shift").setAttribute("aria-pressed", on); }
+// The key of a button, with Ctrl and Shift if they were tapped before it; they count for one key.
+function withMods(k) {
+  const c = ctrl, s = shift;
+  setCtrl(false); setShift(false);
+  if (k === "Tab" && s) return "BTab";
+  if (/-|^(Space|BSpace|BTab|Escape)$/.test(k)) return k === "Space" && c ? "C-Space" : k;
+  return (c ? "C-" : "") + (s ? "S-" : "") + k;
+}
 function grow() { text.style.height = "auto"; text.style.height = text.scrollHeight + 2 + "px"; }
 $("live").onclick = () => { setLive(!live); text.focus(); };
 $("ctrl").onclick = () => setCtrl(!ctrl);
+$("shift").onclick = () => setShift(!shift);
 
 // Phone keyboards tell what the field holds, not which keys were pressed: what changed is what was typed.
 const waits = /^(zh|ja|ko)/.test(navigator.language);           // there half-typed words are not text yet
 function typed(e) {
-  const v = text.value;
+  let v = text.value;
+  if (shift && v.length === before.length + 1 && v.startsWith(before) && !e.isComposing) {
+    text.value = v = before + v.slice(-1).toUpperCase(); setShift(false);
+  }
   if (ctrl && v.length === before.length + 1 && /[a-z]/i.test(e.data || "")) {
     send({key: "C-" + e.data.toLowerCase()}); setCtrl(false); text.value = before; return;
   }
@@ -448,14 +461,14 @@ $("keys").addEventListener("mousedown", e => e.preventDefault());
 $("keys").addEventListener("pointerdown", e => {
   const b = e.target.closest("[data-key]");
   if (!b) return;
-  const one = () => send({key: ctrl && /^(Up|Down|Left|Right)$/.test(b.dataset.key) ? "C-" + b.dataset.key : b.dataset.key});
-  one(); setCtrl(false); letGo();
+  const key = withMods(b.dataset.key), one = () => send({key});
+  one(); letGo();
   if (live && b.dataset.key === "Enter") text.value = before = "";
   if ("repeat" in b.dataset) held = setTimeout(() => { held = setInterval(one, 90); }, 400);
 });
 $("keys").addEventListener("click", e => {                      // from a keyboard or a screen reader: no pointer came first
   const b = e.target.closest("[data-key]");
-  if (b && e.detail === 0) send({key: b.dataset.key});
+  if (b && e.detail === 0) send({key: withMods(b.dataset.key)});
 });
 for (const ev of ["pointerup", "pointercancel", "pointerleave"]) $("keys").addEventListener(ev, letGo);
 

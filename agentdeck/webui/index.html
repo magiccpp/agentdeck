@@ -52,8 +52,8 @@
     <button id="down" hidden aria-label="To the end">↓</button>
     <div id="offline" hidden>Reconnecting…</div>
     <div id="keys">
-      <button data-key="Escape">Esc</button><button data-key="Tab">Tab</button><button data-key="BTab">⇧Tab</button><button data-key="PPage">PgUp</button><button data-key="Up" data-repeat>▲</button><button data-key="NPage">PgDn</button><button data-key="BSpace" data-repeat aria-label="Backspace">⌫</button>
-      <button data-key="C-c">^C</button><button id="ctrl" aria-pressed="false">Ctrl</button><button id="live" aria-pressed="false" title="Every key goes to the window at once">Live</button><button data-key="Left" data-repeat>◀</button><button data-key="Down" data-repeat>▼</button><button data-key="Right" data-repeat>▶</button><button data-key="Enter" aria-label="Enter">⏎</button>
+      <button data-key="Escape">Esc</button><button data-key="Tab">Tab</button><button data-key="BTab" class="two" aria-label="Shift-Tab: the agent's next mode">⇧Tab<small>mode</small></button><button data-key="PPage">PgUp</button><button data-key="NPage">PgDn</button><button data-key="Up" data-repeat aria-label="Up">▲</button><button data-key="Space" aria-label="Space">␣</button><button data-key="BSpace" data-repeat aria-label="Backspace">⌫</button>
+      <button id="shift" aria-pressed="false">Shift</button><button id="ctrl" aria-pressed="false">Ctrl</button><button data-key="C-c" aria-label="Ctrl-C">^C</button><button id="live" aria-pressed="false" title="Every key goes to the window at once">Live</button><button data-key="Left" data-repeat aria-label="Left">◀</button><button data-key="Down" data-repeat aria-label="Down">▼</button><button data-key="Right" data-repeat aria-label="Right">▶</button><button data-key="Enter" aria-label="Enter">⏎</button>
     </div>
     <form id="say">
       <textarea id="text" rows="1" placeholder="Message or command" aria-label="Message or command" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>

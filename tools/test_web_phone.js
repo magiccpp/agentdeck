@@ -159,6 +159,15 @@ async function run(who, options, browser) {
     await tap("#send");
     check(who, "output with scrollback", await until(async () => /line 1 .*line 200 /s.test(await rows())));
     check(who, "it follows the end", await until(() => page.evaluate(() => atEnd())));
+    // keys as a program gets them: cat -v writes them out
+    await page.fill("#text", "clear; stty -echo -icanon; cat -v"); await tap("#send"); await sleep(500);
+    await tap("[data-key=BTab]"); await tap("#shift"); await tap("[data-key=Tab]"); await tap("#shift"); await tap("[data-key=Up]");
+    await tap("#ctrl"); await tap("[data-key=Left]"); await tap("[data-key=Space]"); await tap("[data-key=Up]");
+    check(who, "Shift-Tab by its button and by Shift, Shift-Up, Ctrl-Left, then plain again",
+      await until(async () => (await rows()).includes("^[[Z^[[Z^[[1;2A^[[1;5D ^[[A")), await rows());
+    await tap("[data-key=C-c]"); await sleep(200);
+    await page.fill("#text", "stty sane; clear; for i in $(seq 200); do echo line $i; done"); await tap("#send");
+    await until(async () => /line 1\n.*line 200/s.test(await rows()));
     await page.evaluate(() => { term.scrollTop = 0; });
     check(who, "scrolled up: a way back down", await until(() => page.locator("#down").isVisible()));
     await tap("#down");

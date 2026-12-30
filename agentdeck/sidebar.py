@@ -354,12 +354,13 @@ class Sidebar:
         if sb and self.state.get("layout") != sb.layout:
             self.state["layout"] = sb.layout
             self.save()
-        if sb and sb.show_web:              # "1": started with --web, show where to go; "0": somebody
+        if sb and sb.show_web:
+            t.tmux("set-option", "-gu", "@adeck_web_show")      # first: a sign-in meanwhile sets it again
+            # "1": started with --web, show where to go; "0": somebody
             if sb.show_web == "1" and self.mode == "list":      # signed in, so take the address away
                 self.show_web()
             elif sb.show_web == "0" and self.mode == "web":
                 self.mode = "list"
-            t.tmux("set-option", "-gu", "@adeck_web_show")
         want = t.slot_order(sb.layout) if sb else []
         if sb and sorted(want) != sorted(k for k, p in t.slots(self.panes).items()
                                           if k in want and p.window == sb.window):
