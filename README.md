@@ -30,7 +30,7 @@ A terminal UI for running several AI coding agents side by side on Linux.
 
 ## Requirements
 
-Linux, `tmux` ≥ 3.2, Python ≥ 3.8 (standard library only), and whichever agent
+Linux, `tmux` ≥ 3.2, Python ≥ 3.8 (standard library only), `openssl` for `--web`, and whichever agent
 CLIs you use (`claude`, `opencode`, `copilot`, `cursor-agent`, `codex`, `perplexity`).
 
 ## Run
@@ -77,9 +77,16 @@ right. It stops with the deck, and keeps running when you detach.
 The page lists the windows (working or quiet, for how long) and all sessions. Tap a session
 to resume it, **+ New** to start one, a window to see and use it:
 
+- Sessions that have a window are listed first, in green, with what they do: **working** (its screen
+  moves), **open**, or **quiet** and for how long. **Active** shows only those.
 - The field at the bottom sends a message and Enter. **Live** sends every key as it is typed
   instead (vim, menus, the left panel). The buttons above it are the keys a phone does not have;
   **Ctrl** goes with the next letter.
+- The microphone writes what you say into the field; read it, then **Send**. The button beside it
+  chooses the language: 中 (Chinese), SV (Swedish), EN (English), also while you speak. It uses the
+  browser's own speech recognition (Safari, Chrome), which may send the sound to Apple or Google.
+  iPhones do not offer it to a page opened from the Home Screen: there, and wherever it fails, the
+  microphone of the phone's keyboard does the same.
 - A window is shown as it is on the desk, so a wide one is small on a phone. **Fit** gives it the
   size of the phone's screen. For that time it is off the deck's screen, listed as `(remote)`;
   `Alt-N` or **Fit** again brings it back to its place, and so does leaving the page for 20 seconds.
@@ -90,16 +97,23 @@ The terminal keeps working all the while: the browser is not a second terminal a
 deck, so it changes neither its size nor its focus. Both can type into the same window.
 A session opened from the phone gets a window on the deck, or runs hidden if four are open.
 
+**https.** Other devices reach the page by https only. The certificate is made on this computer (with
+`openssl`), so the browser warns the first time; you can go on anyway. Better, install the
+certificate once: the page links to `/cert`, which has it and the steps for iPhone and Android.
+Compare its SHA-256 fingerprint with the one `:web` shows. The warning is then gone and the browser
+trusts the page with the microphone. The certificate authority is limited to private addresses and
+this computer's name and lives in `~/.config/agentdeck/web-tls`; keep that folder to yourself. The
+server's own certificate is renewed by itself, also when the computer's address changes.
+
 **Who can get in.** Whoever has the address with its token can run commands as you. The token is in
 `~/.config/agentdeck/web-token` (readable by you only; delete the file and start the server again
-for a new one, which signs every browser out). Only private addresses are answered. The page is
-plain HTTP, so on a network you do not trust, or from outside your home, put something with
-encryption in front of it:
+for a new one, which signs every browser out). Only private addresses are answered.
 
-- [Tailscale](https://tailscale.com) on both devices: use this computer's `100.x` address as it is,
-  or `agentdeck --web 127.0.0.1:8765` with `tailscale serve 8765`.
-- Any other HTTPS proxy or tunnel to `127.0.0.1:8765`. Set `AGENTDECK_WEB_URL=https://…` to have
-  the QR code show that address.
+**From outside your home**, use [Tailscale](https://tailscale.com) on both devices. This computer's
+`100.x` address works as it is. Or run `tailscale serve --bg 8765`: that has a certificate every
+phone trusts already, nothing to install, and `:web` then shows its address. For another https proxy
+or tunnel to `http://127.0.0.1:8765`, set `AGENTDECK_WEB_URL=https://…` to have the QR code show it.
+Plain http is served to this computer itself only.
 
 In WSL 2 the phone cannot reach the address of the Linux side unless WSL uses
 `networkingMode=mirrored` (in `%UserProfile%\.wslconfig`, and Windows' firewall lets the port in)
@@ -299,7 +313,7 @@ window: pane 0 is the curses history browser, the others are the agent windows.
 | `agentdeck/idle.py` | placeholder shown in an empty window |
 | `agentdeck/watch.py` | is a window idle: what its terminal shows, what its processes do |
 | `agentdeck/usage.py`, `agentdeck/statusline.py` | usage and limits of the running agents; the status line hook that collects Claude Code's |
-| `agentdeck/web.py`, `agentdeck/webui/` | the web server (`--web`, `:web`) and its page |
+| `agentdeck/web.py`, `agentdeck/webtls.py`, `agentdeck/webui/` | the web server (`--web`, `:web`), its certificate, its page |
 | `agentdeck/ctl.py` | called by tmux key bindings and resize hooks |
 
 Where the history comes from:

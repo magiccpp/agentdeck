@@ -161,6 +161,8 @@ def main():
             if err:
                 sys.exit("agentdeck: " + err)
             print("\n".join(web.qr_ansi(web.urls()[0]) + web.urls()))
+            if web.fingerprint():
+                print("certificate SHA-256: " + web.fingerprint())
             t.toggle_side(show=True)
             t.tmux("set-option", "-g", "@adeck_web_show", "1")      # the left panel shows the address too
     if a.no_attach:

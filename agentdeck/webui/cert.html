@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AgentDeck certificate</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="page">
+<h1>Trust this computer</h1>
+<p>AgentDeck encrypts with a certificate this computer made itself, so the browser warns about it. Install it once and the warning is gone, and the microphone works. It is only good for private addresses and this computer's name.</p>
+<p><a class="button" href="/ca.crt">Download the certificate</a></p>
+<h2>iPhone and iPad (in Safari)</h2>
+<ol>
+<li>Tap the button above and allow the download.</li>
+<li>Settings → <b>Profile Downloaded</b> → Install.</li>
+<li>Settings → General → About → <b>Certificate Trust Settings</b>: switch on “AgentDeck on …”. Without this step it stays untrusted.</li>
+</ol>
+<h2>Android</h2>
+<ol>
+<li>Tap the button above.</li>
+<li>Settings → search for <b>CA certificate</b> → Install anyway → pick <b>agentdeck-ca.crt</b>.</li>
+</ol>
+<h2>Is it the right one?</h2>
+<p>Compare the SHA-256 fingerprint the phone shows with the one <code>:web</code> shows in the left panel of the deck. If they differ, do not install it.</p>
+<p><a href="/">Back to the deck</a></p>
+</body>
+</html>

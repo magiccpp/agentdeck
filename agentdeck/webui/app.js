@@ -21,7 +21,8 @@ async function api(path, body) {
 }
 
 let toastTimer;
-function toast(text) {
+function toast(text, good) {
+  $("toast").classList.toggle("good", !!good);
   $("toast").textContent = text; $("toast").hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").hidden = true, 4000);
 }
@@ -47,15 +48,30 @@ function ago(s) {
   for (const [u, n] of [["y", 31536000], ["mo", 2592000], ["d", 86400], ["h", 3600], ["m", 60]]) if (s >= n) return Math.floor(s / n) + u;
   return "now";
 }
+// Only what differs is drawn again: a row that is replaced under a finger loses the tap.
+function fill(box, what, draw) {
+  what = JSON.stringify([what, pane]);
+  if (box.drawn !== what) { box.drawn = what; box.replaceChildren(...draw()); }
+}
+const working = w => w.quiet >= 0 && w.quiet < 6;
+const stateOf = w => working(w) ? "working" : w.quiet < 60 ? "open" : "quiet " + ago(w.quiet);
+const pill = w => make("i", "state" + (working(w) ? " busy" : ""), stateOf(w));
+let openKeys = null;
 async function loadState() {
   deck = await api("state");
   $("host").textContent = deck.host;
+  fill($("windows"), [deck.windows.map(w => ({...w, quiet: stateOf(w)})), deck.panel], drawWindows);
+  drawSessions();
+  const keys = deck.windows.map(w => w.key).sort().join(), changed = openKeys !== null && openKeys !== keys;
+  openKeys = keys;
+  if (changed) loadSessions().catch(() => {});                  // they are listed first
+}
+function drawWindows() {
   const out = deck.windows.map(w => {
-    const busy = w.quiet >= 0 && w.quiet < 6;
-    const right = make("i", busy ? "busy" : "", busy ? "working" : w.quiet < 0 ? "" : w.quiet < 60 ? "quiet" : "quiet " + ago(w.quiet));
+    const right = pill(w);
     const where = {remote: "sized for a browser", hidden: "hidden on the desk"}[w.where];
     const r = row(w.agent, w.label.replace(/^\w+: /, ""), right, `${w.slot} · ${w.cwd || w.agent}${where ? " · " + where : ""}`, () => go(w.id));
-    r.classList.toggle("now", w.id === pane);
+    r.classList.add("active"); r.classList.toggle("now", w.id === pane);
     return r;
   });
   if (!out.length) out.push(make("div", "empty", "Nothing is running."));
@@ -63,24 +79,36 @@ async function loadState() {
     const r = row("panel", "Left panel", make("i"), "the deck's own list, with all its keys", () => go(deck.panel));
     r.firstChild.textContent = "≡"; r.classList.toggle("now", deck.panel === pane); out.push(r);
   }
-  $("windows").replaceChildren(...out);
+  return out;
 }
-let asked = 0;
+let asked = 0, found = null;
 async function loadSessions() {
   const n = ++asked;
   const d = await api("sessions?" + new URLSearchParams({q: $("search").value.trim(), agent}));
   if (n !== asked) return;
   $("total").textContent = d.total;
-  const now = Date.now() / 1000;
-  $("sessions").replaceChildren(...d.sessions.map(s =>
-    row(s.agent, (s.star ? "★ " : "") + s.title, make("i", "", ago(now - s.updated)), s.cwd + (s.folder ? " ▸ " + s.folder : ""), async e => {
-      const b = e.currentTarget; b.disabled = true;
-      try { go((await api("open", {key: s.key})).pane); } catch (x) { oops(x); }
-      b.disabled = false;
-    })));
-  if (!d.sessions.length) $("sessions").append(make("div", "empty", "No sessions match."));
-  else if (d.total > d.sessions.length) $("sessions").append(make("div", "empty", `${d.total - d.sessions.length} more: search to find them.`));
+  found = d; drawSessions();
   $("folders").replaceChildren(...d.folders.map(f => { const o = make("option"); o.value = f; return o; }));
+}
+function drawSessions() {                                       // a session that has a window stands out, and says what it does
+  if (!found) return;
+  const d = found, now = Date.now() / 1000, win = new Map(deck.windows.map(w => [w.key, w]));
+  const right = s => win.has(s.key) ? stateOf(win.get(s.key)) : ago(now - s.updated);
+  fill($("sessions"), [d.total, agent, d.sessions.map(s => [s, right(s), win.has(s.key) && win.get(s.key).slot])], () => {
+    const out = d.sessions.map(s => {
+      const w = win.get(s.key), folder = s.cwd + (s.folder ? " ▸ " + s.folder : "");
+      const r = row(s.agent, (s.star ? "★ " : "") + s.title, w ? pill(w) : make("i", "", right(s)), (w ? `window ${w.slot} · ` : "") + folder, async e => {
+        const b = e.currentTarget; b.disabled = true;
+        try { go((await api("open", {key: s.key})).pane); } catch (x) { oops(x); }
+        b.disabled = false;
+      });
+      if (w) { r.classList.add("active"); r.classList.toggle("now", w.id === pane); }
+      return r;
+    });
+    if (!d.sessions.length) out.push(make("div", "empty", agent === "open" ? "No session has a window." : "No sessions match."));
+    else if (d.total > d.sessions.length) out.push(make("div", "empty", `${d.total - d.sessions.length} more: search to find them.`));
+    return out;
+  });
 }
 function chips(box, all, chosen, act) {
   box.replaceChildren(...all.map(([id, name]) => {
@@ -88,7 +116,7 @@ function chips(box, all, chosen, act) {
   }));
 }
 function drawFilter() {
-  chips($("filter"), [["", "All"], ...deck.agents.map(a => [a.id, a.name])], agent, id => { agent = id; drawFilter(); loadSessions().catch(oops); });
+  chips($("filter"), [["", "All"], ["open", "Active"], ...deck.agents.map(a => [a.id, a.name])], agent, id => { agent = id; drawFilter(); loadSessions().catch(oops); });
 }
 let typing;
 $("search").oninput = () => { clearTimeout(typing); typing = setTimeout(() => loadSessions().catch(oops), 200); };
@@ -119,6 +147,7 @@ $("back").onclick = () => { location.hash = ""; };
 
 function leave() {
   if (es) es.close();
+  if (hearing) hush();
   es = null; pane = ""; meta = null; wantFit = wasFit = false;
   $("app").classList.remove("open"); $("menu").hidden = true; document.activeElement.blur();
 }
@@ -290,6 +319,7 @@ async function flush() {
 const text = $("text");
 let live = false, ctrl = false, before = "";
 function setLive(on) {
+  if (on && hearing) hush();
   live = on; $("live").setAttribute("aria-pressed", on); $("view").classList.toggle("live", on);
   text.value = before = ""; text.placeholder = on ? "Every key goes straight to the window" : "Message or command"; $("send").hidden = on; grow();
 }
@@ -305,7 +335,7 @@ function typed(e) {
   if (ctrl && v.length === before.length + 1 && /[a-z]/i.test(e.data || "")) {
     send({key: "C-" + e.data.toLowerCase()}); setCtrl(false); text.value = before; return;
   }
-  if (!live) { before = v; return grow(); }
+  if (!live) { if (hearing) { hearing.base = v; hearing.skip = true; hearing.rec.abort(); } before = v; return grow(); }
   if (e.isComposing && waits) return;
   let a = 0;
   while (a < v.length && a < before.length && v[a] === before[a]) a++;
@@ -321,6 +351,7 @@ $("say").onsubmit = e => {
   const v = text.value;
   send(...(v ? [{text: v, whole: true}] : []), {key: "Enter"});
   text.value = before = ""; grow(); term.scrollTop = term.scrollHeight;
+  if (hearing) { hearing.base = ""; hearing.skip = true; hearing.rec.abort(); }      // go on listening, with an empty field
 };
 const NAMED = {ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Escape: "Escape", Tab: "Tab", Home: "Home", End: "End",
   PageUp: "PPage", PageDown: "NPage", Delete: "DC", Backspace: "BSpace", Enter: "Enter"};
@@ -342,6 +373,73 @@ text.addEventListener("keydown", e => {
   if (!k || e.metaKey) return;
   e.preventDefault(); send({key: k}); text.value = before = "";
 });
+
+// ------------------------------------------------------------------ voice
+
+// The browser's own speech recognition. What is heard goes into the field, to be read before it is sent.
+const LANGS = {zh: ["中", "zh-CN", "中文"], sv: ["SV", "sv-SE", "Svenska"], en: ["EN", "en-US", "English"]};
+const mine = navigator.language.slice(0, 2);
+let lang = LANGS[store("lang")] ? store("lang") : LANGS[mine] ? mine : "en";
+let hearing = null;                                             // {rec, base: the text before this phrase, heard, skip, error}
+const langCode = () => (navigator.languages || []).find(l => l.startsWith(lang + "-") && /^[a-z]{2}-[A-Z]{2}$/.test(l)) || LANGS[lang][1];
+function setLang(l) { store("lang", lang = l); $("lang").textContent = LANGS[l][0]; $("lang").title = LANGS[l][2]; }
+setLang(lang);
+$("lang").onclick = () => {
+  const all = Object.keys(LANGS);
+  setLang(all[(all.indexOf(lang) + 1) % all.length]); toast(LANGS[lang][2], true);
+  if (hearing) hearing.rec.stop();                              // the next phrase is heard in the new language
+};
+const CJK = /[\u3000-\u9fff\uff00-\uffef]/;
+function join(a, b) {
+  b = b.trim();
+  return !a || !b || /\s$/.test(a) || CJK.test(a.slice(-1)) || CJK.test(b[0]) || /^[.,!?;:]/.test(b) ? a + b : a + " " + b;
+}
+function noVoice(why) {
+  $("why").textContent = why; $("how").hidden = location.protocol !== "https:";
+  if (!$("voicebox").open) $("voicebox").showModal();
+}
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+function listen() {
+  if (!isSecureContext) return noVoice("Browsers give the microphone only to https pages, and this one came over plain http.");
+  if (!Rec) return noVoice("This browser has no speech recognition of its own; Safari and Chrome have.");
+  if (live) setLive(false);
+  hearing = {rec: null, base: text.value, heard: false, skip: false, error: ""};
+  $("mic").setAttribute("aria-pressed", true); $("view").classList.add("speaking");
+  phrase();
+}
+function phrase() {                                             // one after the other: phones do not manage "continuous" well
+  const me = hearing, rec = me.rec = new Rec(), code = langCode();
+  rec.lang = code; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+  me.heard = me.skip = false; me.error = "";
+  rec.onresult = e => {
+    if (hearing !== me || me.rec !== rec || me.skip) return;
+    me.heard = true;
+    text.value = before = join(me.base, [...e.results].map(r => r[0].transcript).reduce(join, ""));
+    grow(); text.scrollTop = text.scrollHeight;
+  };
+  rec.onerror = e => {
+    if (hearing !== me || me.rec !== rec) return;
+    if (e.error === "aborted" || e.error === "no-speech") return;
+    me.error = e.error;
+    if (e.error === "not-allowed") noVoice("The browser was not allowed to use the microphone. Allow it for this page in the browser's settings, then try again.");
+    else if (e.error === "service-not-allowed") noVoice("The phone does not let this page use speech recognition. On an iPhone that is so when the page was opened from the Home Screen: open it in Safari. Siri or Dictation has to be on, too.");
+    else toast({"language-not-supported": "Speech recognition does not know " + LANGS[lang][2] + " here", network: "Speech recognition has no connection",
+      "audio-capture": "No microphone found"}[e.error] || "Speech recognition: " + e.error);
+  };
+  rec.onend = () => {
+    if (hearing !== me || me.rec !== rec) return;
+    if (me.error || !(me.heard || me.skip || code !== langCode())) return hush();      // silence: nobody speaks any more
+    me.base = text.value; phrase();
+  };
+  try { rec.start(); } catch (x) { hush(); toast("The microphone did not start"); }
+}
+function hush() {
+  const me = hearing; hearing = null;
+  $("mic").setAttribute("aria-pressed", false); $("view").classList.remove("speaking");
+  if (me && me.rec) try { me.rec.abort(); } catch (x) { /* it was over */ }
+}
+$("mic").onclick = () => hearing ? hush() : listen();
+document.addEventListener("visibilitychange", () => { if (document.hidden && hearing) hush(); });
 
 // The buttons keep the phone's keyboard up (no focus change), and some repeat while held.
 let held;
@@ -419,7 +517,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { wa
 
 async function begin() {
   await loadState();
-  $("app").hidden = false; drawFilter(); route();
+  $("app").hidden = false; $("trust").hidden = location.protocol !== "https:"; drawFilter(); route();
   loadSessions().catch(oops);
 }
 const t = location.hash.match(/^#t=/) && tokenIn(location.hash);

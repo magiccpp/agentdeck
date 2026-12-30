@@ -30,6 +30,17 @@ header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border
 .item b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item small { grid-column: 2 / 4; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item i { font-style: normal; font-size: 13px; color: var(--dim); white-space: nowrap; } .item i.busy { color: var(--ok); }
+.item.active { border-color: #3f6b38; background: #18241a; box-shadow: inset 4px 0 0 var(--ok); }
+.item.active b { font-weight: 700; } .item.active.now { border-color: var(--main); }
+.item i.state { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; border: 1px solid #3f6b38; color: var(--ok); }
+.item i.state.busy { background: var(--ok); border-color: var(--ok); color: #0c1a0a; animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { .item i.state.busy, #mic { animation: none !important; } }
+#filter .open { color: var(--ok); }
+a { color: var(--main); } #trust { color: var(--dim); font-size: 14px; margin-top: 20px; }
+body.page { height: auto; overflow: auto; max-width: 620px; margin: 0 auto; padding: 24px 20px 40px; }
+.page h2 { font-size: 16px; color: inherit; } .page li { margin: 6px 0; }
+.button { display: inline-block; background: var(--main); color: #1a1300; font-weight: 600; padding: 11px 16px; border-radius: 8px; text-decoration: none; }
 .tag { font: 600 13px/22px var(--mono); width: 22px; text-align: center; border-radius: 5px; background: #2a2c32; }
 .claude { color: #ff8700; } .opencode { color: #35c5cf; } .copilot { color: #d787ff; } .cursor { color: #5fafff; }
 .codex { color: #afd75f; } .perplexity { color: #00afaf; } .m365 { color: #00afff; } .shell, .edit { color: var(--ok); }
@@ -54,12 +65,17 @@ header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border
 #keys button { padding: 0; font-size: 14px; min-height: 38px; }
 #say { flex: none; display: flex; gap: 6px; padding: 6px; align-items: flex-end; }
 #text { resize: none; max-height: 30vh; line-height: 1.3; } .live #text { border-color: var(--main); }
+#say button { flex: none; } #lang, #mic { padding: 0; width: 44px; min-height: 44px; } #lang { font-weight: 600; font-size: 15px; width: 40px; }
+#mic svg { display: block; margin: auto; } #mic[aria-pressed=true] { background: var(--hot); border-color: var(--hot); color: #fff; animation: pulse 1.6s infinite; }
+.speaking #text { border-color: var(--hot); }
+#voicebox p { margin: 0 0 12px; }
 #nothing { display: none; margin: auto; color: var(--dim); }
 dialog { background: var(--bg); color: inherit; border: 1px solid var(--line); border-radius: 14px; width: min(440px, 94vw); padding: 16px; }
 dialog::backdrop { background: #000a; } dialog h2 { margin-top: 0; font-size: 17px; color: inherit; }
 .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 #toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 150px; background: #3a2020; border: 1px solid var(--hot);
   border-radius: 10px; padding: 9px 14px; max-width: 90vw; z-index: 9; }
+#toast.good { background: #18241a; border-color: var(--ok); }
 
 @media (min-width: 900px) {
   #list { right: auto; width: 340px; border-right: 1px solid var(--line); } #view { left: 340px; visibility: visible; }

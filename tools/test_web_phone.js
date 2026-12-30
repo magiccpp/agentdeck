@@ -21,7 +21,17 @@ async function run(who, options, browser) {
     // somebody sits at the deck
     ot("-f", "/dev/null", "new-session", "-d", "-s", "o", "-x", "160", "-y", "45", `env -u TMUX tmux -u -L ${info.socket} attach -t deck`);
     ot("set", "-g", "status", "off");
-    const ctx = await browser.newContext(options), page = await ctx.newPage(), touch = !!options.hasTouch;
+    const ctx = await browser.newContext({...options, ignoreHTTPSErrors: true});       // a phone that opened the page past the warning
+    await ctx.addInitScript(() => {                             // a speaker for the page's speech recognition
+      window.SpeechRecognition = window.webkitSpeechRecognition = class {
+        start() { window.ear = this; }
+        stop() { setTimeout(() => this.onend && this.onend()); }
+        abort() { this.stop(); }
+      };
+      window.hear = (...parts) => ear.onresult({results: parts.map(p => Object.assign([{transcript: p}], {isFinal: true}))});
+      window.pause = () => { const was = ear; was.onend(); return ear !== was; };
+    });
+    const page = await ctx.newPage(), touch = !!options.hasTouch;
     const errors = [];
     page.on("pageerror", e => errors.push(String(e)));
     page.on("console", m => { if (m.type() === "error" && !/401|DISCONNECTED/.test(m.text())) errors.push(m.text()); });
@@ -35,6 +45,9 @@ async function run(who, options, browser) {
     await page.goto(info.url);
     await page.waitForSelector("#sessions .item");
     check(who, "the link signs in and leaves no token in the address bar", !page.url().includes("t="), page.url());
+    check(who, "it is https, and the browser takes it for safe enough for the microphone",
+      page.url().startsWith("https:") && await page.evaluate(() => isSecureContext), page.url());
+    check(who, "no session looks active yet", await page.locator("#sessions .active").count() === 0);
     await shot("list");
     await page.fill("#search", "login");
     check(who, "search", await until(async () => await page.locator("#sessions .item").count() === 1));
@@ -56,6 +69,37 @@ async function run(who, options, browser) {
       && await until(() => deskScreen().includes("hello from the phone")), await rows());
     check(who, "nothing is wider than the page", await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
+    // voice
+    if (await page.getAttribute("#live", "aria-pressed") === "true") await tap("#live");
+    const field = () => page.inputValue("#text"), codes = {};
+    const lang = async want => { for (let i = 0; i < 3 && await page.innerText("#lang") !== want; i++) await tap("#lang"); };
+    await lang("EN"); await tap("#mic");
+    await page.evaluate(() => hear("please fix"));
+    await page.evaluate(() => hear("please fix the", "tests"));
+    codes.en = await page.evaluate(() => ear.lang);
+    check(who, "voice: words show while they are spoken", await field() === "please fix the tests", await field());
+    check(who, "voice: it goes on after a pause", await page.evaluate(() => pause()));
+    await page.evaluate(() => hear("and commit"));
+    check(who, "voice: the next phrase is added", await field() === "please fix the tests and commit", await field());
+    await shot("voice");
+    await lang("SV"); await sleep(50);
+    await page.evaluate(() => hear("kör testerna på åäö")); codes.sv = await page.evaluate(() => ear.lang);
+    check(who, "voice: Swedish, switched while listening", await field() === "please fix the tests and commit kör testerna på åäö", await field());
+    check(who, "voice: silence ends it", !await page.evaluate(() => { pause(); return pause(); }) && await page.getAttribute("#mic", "aria-pressed") === "false");
+    check(who, "voice: nothing was sent by itself", !(await rows()).includes("please fix"));
+    await page.fill("#text", ""); await lang("中"); await tap("#mic");
+    await page.evaluate(() => { hear("你好"); pause(); hear("请运行测试"); }); codes.zh = await page.evaluate(() => ear.lang);
+    check(who, "voice: Chinese, without spaces", await field() === "你好请运行测试", await field());
+    check(who, "voice: the three languages", JSON.stringify([codes.en, codes.sv, codes.zh]) === '["en-US","sv-SE","zh-CN"]', JSON.stringify(codes));
+    await tap("#send"); await sleep(50);
+    check(who, "voice: Send sends it and empties the field", await field() === "" && await until(async () => (await rows()).includes("你好请运行测试")), await rows());
+    await page.evaluate(() => { ear.onerror({error: "service-not-allowed"}); ear.onend(); });
+    check(who, "voice: when it is not allowed, it says what works", await page.locator("#voicebox").isVisible()
+      && (await page.innerText("#voicebox")).includes("keyboard") && await page.getAttribute("#mic", "aria-pressed") === "false");
+    await shot("novoice");
+    await tap("#voicebox .main");
+    if (!touch) await tap("#live");
+
     await tap("#fit");
     check(who, "Fit: as wide as the screen", await until(async () => await page.getAttribute("#fit", "aria-pressed") === "true"
       && await page.evaluate(() => meta.fit && term.scrollWidth <= term.clientWidth + 1)), sizes());
@@ -64,8 +108,20 @@ async function run(who, options, browser) {
     await tap("#fit");
     check(who, "and it is back on the desk", await until(() => deskScreen().includes("1 claude: Fix the login bug") && !deskScreen().includes("(remote)")), deskScreen());
 
-    // a program that fills the screen and takes the mouse: the deck's own panel
     if (touch) await tap("#back");
+    await page.fill("#search", "");
+    check(who, "the session with a window stands out, on top", await until(async () => await page.locator("#sessions .item").count() === 2
+      && await page.locator("#sessions .active").count() === 1 && /Fix the login bug[^]*(open|working)[^]*window 1/.test(await page.locator("#sessions .item").first().innerText())),
+      await page.innerText("#sessions"));
+    await shot("active");
+    await tap("#filter .open");
+    check(who, "Active shows only those", await until(async () => await page.locator("#sessions .item").count() === 1));
+    await tap("#filter button");
+    await until(async () => await page.locator("#sessions .item").count() === 2);
+    const kept = await page.evaluate(async () => { const r = document.querySelector("#sessions .item:last-child"); await loadState(); await loadState(); return r.isConnected; });
+    check(who, "rows stay in place under the finger", kept);
+
+    // a program that fills the screen and takes the mouse: the deck's own panel
     await page.locator(".item", {hasText: "Left panel"}).first()[touch ? "tap" : "click"]();
     check(who, "the left panel", await until(async () => (await rows()).includes("Database migration")), await rows());
     await tap("#live"); await tap("#live");

@@ -371,7 +371,7 @@ class Sidebar:
         from . import web
         urls = web.urls()
         code = web.qr_text(urls[0]) if urls else []
-        self.web = (code, urls)
+        self.web = (code, urls, web.fingerprint())
         self.mode = "web"
 
     def web_command(self, arg):
@@ -1274,7 +1274,7 @@ class Sidebar:
         """The whole panel: the QR code (dark on light, or cameras do not read it) and the addresses."""
         self.scr.erase()
         h = self.scr.getmaxyx()[0]
-        code, urls = self.web
+        code, urls, seal = self.web
         self.put(0, 1, "Open on your phone", curses.A_BOLD)
         y = 2
         if code and len(code[0]) < w and len(code) + 4 < h:
@@ -1287,6 +1287,12 @@ class Sidebar:
                 self.put(y, 1, u[i:i + w - 3])
                 y += 1
             y += 1
+        if seal:
+            self.put(y, 1, "The browser warns once: open it anyway,", curses.A_DIM)
+            self.put(y + 1, 1, "or add /cert to the address. SHA-256:", curses.A_DIM)
+            for i in range(0, len(seal), 32):
+                self.put(y + 2 + i // 32, 1, seal[i:i + 32], curses.A_DIM)
+            y += 3 + (len(seal) - 1) // 32 + 1
         for line in ("Who has this address can type in your", "windows: keep it to yourself.", "",
                      ":web off stops it.  Any key closes this."):
             self.put(y, 1, line, curses.A_DIM)

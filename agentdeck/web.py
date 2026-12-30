@@ -6,7 +6,9 @@ deck does, and it is no tmux client: it reads single panes (capture-pane) and ty
 looks at it - except a window that is asked to take the browser's size, see tmuxctl.fit_slot.
 
 Whoever gets in can run commands as you, so everything but the empty page wants the token of
-~/.config/agentdeck/web-token, and only private addresses are answered at all.
+~/.config/agentdeck/web-token, and only private addresses are answered at all. Other devices get
+https (webtls.py makes the certificate); plain http on the same port only sends them there. From
+this computer itself plain http is served too: for a browser here, ssh and `tailscale serve`.
 """
 import hashlib
 import hmac
@@ -17,6 +19,7 @@ import re
 import secrets
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -27,6 +30,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import sources as src
 from . import tmuxctl as t
 from . import watch
+from . import webtls
 from .sidebar import clip, code_stamp, new_code, short_path, width
 
 PORT = 8765
@@ -36,6 +40,7 @@ FILES = {"/": ("index.html", "text/html; charset=utf-8"),
          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8"),
          "/icon.svg": ("icon.svg", "image/svg+xml"),
+         "/cert": ("cert.html", "text/html; charset=utf-8"),
          "/manifest.json": ("manifest.json", "application/manifest+json")}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
        "manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -106,6 +111,18 @@ def stop():
     t.tmux("set-option", "-gu", "@adeck_web")
 
 
+def local(host):
+    return host == "localhost" or host.startswith("127.")
+
+
+def fingerprint():
+    """Of the certificate a phone may install; '' if the server is for this computer only."""
+    try:
+        return "" if local(running()) else webtls.fingerprint()
+    except (OSError, ValueError):
+        return ""
+
+
 def addresses():
     """This computer's IPv4 addresses, the one that leads out of it first."""
     out = []
@@ -123,6 +140,20 @@ def addresses():
     return out or ["127.0.0.1"]
 
 
+def tailscale_url(port):
+    """The https address under which `tailscale serve` passes this port on, or ''. Only looked up,
+    never set up: that is the user's own network."""
+    try:
+        r = subprocess.run(["tailscale", "serve", "status", "--json"], capture_output=True, text=True, timeout=3)
+        for site, conf in (json.loads(r.stdout).get("Web") or {}).items():
+            to = ((conf.get("Handlers") or {}).get("/") or {}).get("Proxy") or ""
+            if re.match(r"https?://(127\.0\.0\.1|localhost):%s/?$" % port, to):
+                return "https://" + re.sub(r":443$", "", site)
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 def urls():
     """Addresses to open, best first; the token is behind the #, which browsers never send or log."""
     at = running()
@@ -130,7 +161,9 @@ def urls():
         return []
     host, port = at.rsplit(":", 1)
     base = [os.environ["AGENTDECK_WEB_URL"].rstrip("/")] if os.environ.get("AGENTDECK_WEB_URL") else []
-    base += ["http://%s:%s" % (a, port) for a in (addresses()[:3] if host == "0.0.0.0" else [host])]
+    base += [u for u in [tailscale_url(port)] if u and u not in base]
+    base += ["%s://%s:%s" % ("http" if local(a) else "https", a, port)
+             for a in (addresses()[:3] if host == "0.0.0.0" else [host])]
     return ["%s/#t=%s" % (b, token()) for b in base]
 
 
@@ -529,10 +562,13 @@ class Deck:
             return self.sessions
 
     def find(self, q="", agent="", most=200):
+        """Sessions for the page, the ones that have a window first; agent "open": only those."""
         q = q.lower()
         every = self.history()
-        hits = [s for s in every if (not agent or s.agent == agent)
+        running = {p.key for p in t.panes() if p.slot and p.key}
+        hits = [s for s in every if (not agent or s.agent == agent or agent == "open" and s.key in running)
                 and (not q or q in s.title.lower() or q in s.cwd.lower())]
+        hits.sort(key=lambda s: s.key not in running)
         cwds = []
         for s in sorted(every, key=lambda s: -s.updated):
             if s.cwd and s.cwd not in cwds and len(cwds) < 30:
@@ -581,8 +617,8 @@ class Refused(Exception):
 # ---------------------------------------------------------------- HTTP
 
 def allowed(addr):
-    """Private networks, this computer, and 100.64/10 (Tailscale). The page is plain HTTP and opens a
-    shell: from the open internet it has to come through something that adds TLS (see the README)."""
+    """Private networks, this computer, and 100.64/10 (Tailscale). The page opens a shell: it is not
+    for the open internet, not even with a token (see the README for ways in from outside)."""
     try:
         ip = ipaddress.ip_address(addr)
     except ValueError:
@@ -593,6 +629,16 @@ def allowed(addr):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 32
+    tls = None                              # the SSLContext, unless the server is for this computer only
+
+    def finish_request(self, request, client_address):
+        """In the connection's own thread. Both protocols come in on one port: TLS starts with a 22."""
+        request.settimeout(Handler.timeout)
+        if self.tls and request.recv(1, socket.MSG_PEEK) == b"\x16":
+            with self.tls.wrap_socket(request, server_side=True) as sock:
+                self.RequestHandlerClass(sock, client_address, self)
+        else:
+            self.RequestHandlerClass(request, client_address, self)
 
     def verify_request(self, request, client_address):
         return allowed(client_address[0])
@@ -620,6 +666,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def elsewhere(self):
+        """Plain http from another device: it gets the certificate and the way to https, no more."""
+        if isinstance(self.connection, ssl.SSLSocket) or ipaddress.ip_address(self.client_address[0]).is_loopback:
+            return False
+        host = self.headers.get("Host") or ""
+        self.close_connection = True
+        if not self.server.tls or self.command != "GET" or not re.match(r"[\w.-]+(:\d+)?$", host):
+            self.answer(403, {"error": "https only"}, Connection="close")
+        elif self.path in ("/cert", "/ca.crt", "/style.css"):
+            return False
+        else:
+            self.answer(302, b"", "text/plain", Location="https://%s/" % host, Connection="close")
+        return True
+
     def signed_in(self):
         for part in (self.headers.get("Cookie") or "").split(";"):
             k, _eq, v = part.strip().partition("=")
@@ -628,7 +688,13 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        if self.elsewhere():
+            return
         url = urlsplit(self.path)
+        if url.path == "/ca.crt" and self.server.tls:
+            with open(webtls.ca_file(), "rb") as f:
+                return self.answer(200, f.read(), "application/x-x509-ca-cert",
+                                   Content_Disposition='attachment; filename="agentdeck-ca.crt"')
         if url.path in FILES:
             name, kind = FILES[url.path]
             with open(os.path.join(UI, name), "rb") as f:
@@ -648,6 +714,8 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.elsewhere():
+            return
         # a page of another site cannot send this type without asking first, and is never told yes
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -671,7 +739,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(401, {"error": "wrong token"})
             t.tmux("set-option", "-g", "@adeck_web_show", "0")
             return self.answer(200, {}, Set_Cookie="agentdeck=%s; Path=/; Max-Age=31536000; HttpOnly; "
-                               "SameSite=Strict" % self.server.pass_)
+                               "SameSite=Strict%s" % (self.server.pass_, "; Secure" if isinstance(
+                                   self.connection, ssl.SSLSocket) else ""))
         try:
             self.answer(200, self.act(self.path, d) or {})
         except Refused as e:
@@ -754,11 +823,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
+def renew(srv, host):
+    """A certificate for the addresses this computer has now; new connections use it at once."""
+    srv.tls.load_cert_chain(*webtls.ensure(addresses() + ([host] if re.match(r"[\d.]+$", host) else [])))
+
+
 def main(host, port):
     try:
         srv = Server((host, int(port)), Handler)
-    except OSError as e:
-        t.tmux("set-option", "-g", "@adeck_web_error", "%s:%s: %s" % (host, port, e.strerror or e))
+        if not local(host):
+            srv.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            srv.tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            renew(srv, host)
+    except (OSError, subprocess.SubprocessError) as e:
+        t.tmux("set-option", "-g", "@adeck_web_error", "%s:%s: %s" % (host, port, e.strerror or e
+                                                                     if isinstance(e, OSError) else e))
         time.sleep(1)
         return
     stamp = code_stamp()
@@ -772,6 +851,11 @@ def main(host, port):
         time.sleep(2)
         ticks += 1
         srv.deck.tend_fits()
+        if srv.tls and ticks % 15 == 0:     # another network, or the certificate is about to run out
+            try:
+                renew(srv, host)
+            except (OSError, subprocess.SubprocessError):
+                pass
         if not t.sidebar() and not t.tmux("list-panes", "-s", "-t", "=%s:" % t.SESSION):
             return                          # the deck is gone, and with it the reason to be here
         if ticks % 3 == 0 and new_code(stamp):      # a `git pull`: the same process, the new code
