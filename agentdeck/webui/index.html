@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#121316">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>AgentDeck</title>
+<link rel="icon" href="/icon.svg">
+<link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<form id="login" hidden>
+  <h1>AgentDeck</h1>
+  <p>Scan the code that <code>:web</code> shows in the left panel of the deck, or paste the address or its token here.</p>
+  <input id="token" type="password" autocomplete="current-password" aria-label="Token" placeholder="Token">
+  <button class="main">Sign in</button>
+</form>
+
+<div id="app" hidden>
+  <nav id="list">
+    <header><h1>AgentDeck</h1><span id="host"></span><button id="new" class="main">+ New</button></header>
+    <div class="scroll">
+      <h2>Windows</h2>
+      <div id="windows"></div>
+      <h2>Sessions <span id="total"></span></h2>
+      <input id="search" type="search" placeholder="Search title or folder" aria-label="Search sessions" autocapitalize="off" autocorrect="off">
+      <div id="filter"></div>
+      <div id="sessions"></div>
+    </div>
+  </nav>
+
+  <main id="view">
+    <header>
+      <button id="back" aria-label="Back to the list">‹</button>
+      <span id="label"></span>
+      <button id="fit" aria-pressed="false">Fit</button>
+      <button id="more" aria-label="More" aria-haspopup="true">⋯</button>
+    </header>
+    <div id="menu" hidden>
+      <button data-do="smaller">A− smaller text</button>
+      <button data-do="bigger">A+ bigger text</button>
+      <button data-do="hide">Hide on the desk</button>
+      <button data-do="show">Show on the desk</button>
+      <button data-do="close" class="hot">Close window…</button>
+    </div>
+    <div id="term" tabindex="-1"><div id="rows"></div><div id="cursor" hidden></div></div>
+    <button id="down" hidden aria-label="To the end">↓</button>
+    <div id="offline" hidden>Reconnecting…</div>
+    <div id="keys">
+      <button data-key="Escape">Esc</button><button data-key="Tab">Tab</button><button data-key="BTab">⇧Tab</button><button data-key="PPage">PgUp</button><button data-key="Up" data-repeat>▲</button><button data-key="NPage">PgDn</button><button data-key="BSpace" data-repeat aria-label="Backspace">⌫</button>
+      <button data-key="C-c">^C</button><button id="ctrl" aria-pressed="false">Ctrl</button><button id="live" aria-pressed="false" title="Every key goes to the window at once">Live</button><button data-key="Left" data-repeat>◀</button><button data-key="Down" data-repeat>▼</button><button data-key="Right" data-repeat>▶</button><button data-key="Enter" aria-label="Enter">⏎</button>
+    </div>
+    <form id="say">
+      <textarea id="text" rows="1" placeholder="Message or command" aria-label="Message or command" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <button id="send" class="main" aria-label="Send">Send</button>
+    </form>
+    <p id="nothing">Pick a window or a session.</p>
+  </main>
+</div>
+
+<dialog id="newbox">
+  <form method="dialog">
+    <h2>New session</h2>
+    <div id="agents"></div>
+    <label for="cwd">Folder</label>
+    <input id="cwd" list="folders" autocapitalize="off" autocorrect="off" spellcheck="false" value="~">
+    <datalist id="folders"></datalist>
+    <div class="row"><button value="">Cancel</button><button value="ok" class="main">Start</button></div>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

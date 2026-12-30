@@ -1,0 +1,146 @@
+#!/usr/bin/env node
+// The web page on emulated phones and in a desktop browser, against a real deck that has a terminal
+// attached. Needs Playwright with Chromium.   node tools/test_web_phone.js [folder for screenshots]
+const {chromium, devices} = require("playwright");
+const {spawn, execFileSync} = require("child_process");
+const path = require("path");
+const shots = process.argv[2];
+let failed = 0;
+const check = (who, what, ok, more = "") => { failed += !ok; console.log(`${ok ? "ok  " : "FAIL"} [${who}] ${what}${ok ? "" : "   " + String(more).replace(/\n\s*(?=\n)/g, "").slice(0, 1500)}`); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, ms = 8000) { const end = Date.now() + ms; let v; while (!(v = await fn()) && Date.now() < end) await sleep(100); return v; }
+
+async function run(who, options, browser) {
+  const srv = spawn("python3", [path.join(__dirname, "test_web.py"), "--serve"], {stdio: ["pipe", "pipe", "inherit"]});
+  const info = JSON.parse(await new Promise(r => srv.stdout.once("data", d => r(String(d)))));
+  const tm = (...a) => execFileSync("tmux", ["-L", info.socket, ...a]).toString();
+  const outer = "o" + info.socket, ot = (...a) => execFileSync("tmux", ["-u", "-L", outer, ...a]).toString();
+  const deskScreen = () => ot("capture-pane", "-p", "-t", "o");
+  const sizes = () => tm("list-panes", "-s", "-t", "deck", "-F", "#{pane_id} #{pane_width}x#{pane_height} #{@adeck_key}");
+  try {
+    // somebody sits at the deck
+    ot("-f", "/dev/null", "new-session", "-d", "-s", "o", "-x", "160", "-y", "45", `env -u TMUX tmux -u -L ${info.socket} attach -t deck`);
+    ot("set", "-g", "status", "off");
+    const ctx = await browser.newContext(options), page = await ctx.newPage(), touch = !!options.hasTouch;
+    const errors = [];
+    page.on("pageerror", e => errors.push(String(e)));
+    page.on("console", m => { if (m.type() === "error" && !/401|DISCONNECTED/.test(m.text())) errors.push(m.text()); });
+    const tap = s => touch ? page.locator(s).first().tap() : page.locator(s).first().click();
+    const shot = n => shots && page.screenshot({path: path.join(shots, `${who}-${n}.png`)});
+    const rows = () => page.locator("#rows").innerText();
+
+    await page.goto(info.url.split("#")[0]);
+    check(who, "without the token there is only the sign-in page", await until(() => page.locator("#login").isVisible()) && !await page.locator("#app").isVisible());
+    await page.goto("about:blank");
+    await page.goto(info.url);
+    await page.waitForSelector("#sessions .item");
+    check(who, "the link signs in and leaves no token in the address bar", !page.url().includes("t="), page.url());
+    await shot("list");
+    await page.fill("#search", "login");
+    check(who, "search", await until(async () => await page.locator("#sessions .item").count() === 1));
+
+    const desk = sizes();
+    await tap("#sessions .item");
+    check(who, "a tap resumes the session", await until(async () => (await rows()).includes("fake claude --resume")), await rows());
+    check(who, "and it is on the desk", await until(() => deskScreen().includes("1 claude: Fix the login bug")), deskScreen());
+    check(who, "the desk kept its size", sizes().split("\n")[0] === desk.split("\n")[0], sizes());
+    if (touch) {
+      await page.fill("#text", "hello from the phone");
+      await tap("#send");
+    } else {
+      await page.locator("#text").focus();
+      await page.keyboard.type("hello from the phone", {delay: 5});
+      await page.keyboard.press("Enter");
+    }
+    check(who, "a message arrives once, and on the desk", await until(async () => (await rows()).split("hello from the phone").length === 3)
+      && await until(() => deskScreen().includes("hello from the phone")), await rows());
+    check(who, "nothing is wider than the page", await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+    await tap("#fit");
+    check(who, "Fit: as wide as the screen", await until(async () => await page.getAttribute("#fit", "aria-pressed") === "true"
+      && await page.evaluate(() => meta.fit && term.scrollWidth <= term.clientWidth + 1)), sizes());
+    check(who, "the desk says where it went", await until(() => deskScreen().includes("(remote)")), deskScreen());
+    await shot("fit");
+    await tap("#fit");
+    check(who, "and it is back on the desk", await until(() => deskScreen().includes("1 claude: Fix the login bug") && !deskScreen().includes("(remote)")), deskScreen());
+
+    // a program that fills the screen and takes the mouse: the deck's own panel
+    if (touch) await tap("#back");
+    await page.locator(".item", {hasText: "Left panel"}).first()[touch ? "tap" : "click"]();
+    check(who, "the left panel", await until(async () => (await rows()).includes("Database migration")), await rows());
+    await tap("#live"); await tap("#live");
+    await page.locator("#text").pressSequentially(":mkdir Web", {delay: 30});
+    check(who, "live typing", await until(async () => (await rows()).includes(":mkdir Web_")), await rows());
+    await page.keyboard.press("Backspace");
+    check(who, "live backspace", await until(async () => (await rows()).includes(":mkdir We_")), await rows());
+    await tap("[data-key=Enter]");
+    check(who, "a folder was made, seen at the desk", await until(() => deskScreen().includes("We/")), deskScreen());
+    await sleep(600);
+    const box = await page.locator("#rows div", {hasText: "Database migration"}).first().boundingBox();
+    touch ? await page.touchscreen.tap(box.x + 60, box.y + box.height / 2) : await page.mouse.click(box.x + 60, box.y + box.height / 2);
+    check(who, "a tap selects the row under it", await until(async () => page.evaluate(() =>
+      [...document.querySelectorAll("#rows div")].some(d => d.textContent.includes("Database migration") && [...d.children].some(s => s.style.backgroundColor === "rgb(228, 229, 232)")))));
+    await shot("panel");
+    if (touch) {
+      const swipe = await page.evaluate(async ([x, y]) => {       // finger up over the list: the wheel,
+        const t = $("term"), at = (type, yy) => t.dispatchEvent(new TouchEvent(type, {bubbles: true, cancelable: true,
+          touches: type === "touchend" ? [] : [new Touch({identifier: 1, target: t, clientX: x, clientY: yy})]}));
+        at("touchstart", y); at("touchmove", y + 30); at("touchmove", y + 90); at("touchend", y + 90);
+        return queue.concat(sending ? [{mouse: 64}] : []).some(i => i.mouse === 64);
+      }, [box.x + 60, box.y]);
+      check(who, "a swipe turns the wheel", swipe);
+    }
+
+    if (touch) await tap("#back");
+    await tap("#new");
+    await page.locator("#agents button", {hasText: "Shell"}).first()[touch ? "tap" : "click"]();
+    await page.fill("#cwd", "~/proj");
+    await shot("new");
+    await tap("#newbox .main");
+    check(who, "a new shell", await until(async () => /[$#] *$/.test((await rows()).trim())), await rows());
+    if (await page.getAttribute("#live", "aria-pressed") === "true") await tap("#live");
+    await page.fill("#text", "for i in $(seq 200); do printf '\\e[%dmline %d\\e[0m ├──┤ 漢字\\n' $((31 + i % 6)) $i; done");
+    await tap("#send");
+    check(who, "output with scrollback", await until(async () => /line 1 .*line 200 /s.test(await rows())));
+    check(who, "it follows the end", await until(() => page.evaluate(() => atEnd())));
+    await page.evaluate(() => { term.scrollTop = 0; });
+    check(who, "scrolled up: a way back down", await until(() => page.locator("#down").isVisible()));
+    await tap("#down");
+    await shot("shell");
+    await page.fill("#text", "sleep 100"); await tap("#send"); await sleep(400);
+    await tap("[data-key=C-c]");
+    check(who, "Ctrl-C", await until(async () => (await rows()).includes("^C")), await rows());
+
+    await ctx.setOffline(true);
+    await page.evaluate(() => es.dispatchEvent(new Event("error")));
+    await page.fill("#text", "echo not lost"); await tap("#send");
+    check(who, "offline: the message stays in the field", await until(async () => await page.inputValue("#text") === "echo not lost"));
+    await ctx.setOffline(false);
+    await tap("#send");
+    check(who, "back online it is sent", await until(async () => (await rows()).includes("\nnot lost")), await rows());
+
+    page.on("dialog", d => d.accept());
+    await tap("#more");
+    await shot("menu");
+    await tap("[data-do=close]");
+    check(who, "closing it", await until(() => !sizes().includes("shell:")), sizes());
+    check(who, "no errors in the page", !errors.length, errors.join(" | "));
+    await ctx.close();
+  } catch (e) { check(who, "ran to the end", false, e.stack.split("\n").slice(0, 6).join("\n")); }
+  finally {
+    try { ot("kill-server"); } catch (e) { /* gone with the deck */ }
+    srv.stdin.end();
+    await new Promise(r => srv.once("exit", r));
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  await Promise.all([
+    run("iphone", devices["iPhone 13"], browser),
+    run("pixel", devices["Pixel 7"], browser),
+    run("desktop", {viewport: {width: 1280, height: 800}}, browser)]);
+  await browser.close();
+  console.log(failed + " failed");
+  process.exit(failed ? 1 : 0);
+})();

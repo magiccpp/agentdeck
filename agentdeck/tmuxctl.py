@@ -19,7 +19,7 @@ PKG_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIDEBAR_WIDTH = int(os.environ.get("AGENTDECK_SIDEBAR", "40"))
 LAYOUTS = (1, 2, 3, 4)
 
-Pane = namedtuple("Pane", "id window role slot key label active index main_window layout cwd hidden")
+Pane = namedtuple("Pane", "id window role slot key label active index main_window layout cwd hidden remote show_web")
 
 
 def tmux(*args):
@@ -52,7 +52,8 @@ def idle_cmd():
 
 _FMT = "\t".join("#{%s}" % f for f in (
     "pane_id", "window_id", "@adeck_role", "@adeck_slot", "@adeck_key", "@adeck_label",
-    "pane_active", "pane_index", "@adeck_layout", "@adeck_cwd", "@adeck_hidden"))
+    "pane_active", "pane_index", "@adeck_layout", "@adeck_cwd", "@adeck_hidden",
+    "@adeck_remote", "@adeck_web_show"))
 
 
 def panes():
@@ -61,11 +62,11 @@ def panes():
     main = next((r[1] for r in rows if r[2] == "sidebar"), "")
     out = []
     for r in rows:
-        if len(r) < 11:
+        if len(r) < 13:
             continue
         out.append(Pane(r[0], r[1], r[2], int(r[3]) if r[3].isdigit() else 0, r[4], r[5],
                         r[6] == "1", int(r[7] or 0), main, int(r[8]) if r[8].isdigit() else 2, r[9],
-                        r[10] == "1" and bool(r[4])))
+                        r[10] == "1" and bool(r[4]), r[11] if r[10] == "1" and r[4] else "", r[12]))
     return out
 
 
@@ -215,7 +216,9 @@ def apply_layout(n=None, extra=0):
             if o not in busy:
                 cmds.append(("kill-pane", "-t", pid[o]))
         for o in out[len(inn):]:                 # empty: drop it; still working: park it out of sight
-            cmds.append(("break-pane", "-d", "-s", pid[o]) if o in busy else ("kill-pane", "-t", pid[o]))
+            # (into the deck's session: without a target it may land in the web server's)
+            cmds.append(("break-pane", "-d", "-s", pid[o], "-t", SESSION + ":") if o in busy
+                        else ("kill-pane", "-t", pid[o]))
             pos.remove(o)
         for i in inn[len(out):]:
             cmds.append(("join-pane", "-d", "-h", "-s", pid[i], "-t", pid[pos[-1]] if pos else sb.id))
@@ -277,7 +280,7 @@ def agent_args(argv):
     return ["--settings", json.dumps({"statusLine": {"type": "command", "command": pycmd("agentdeck.statusline")}})]
 
 
-def run_in_slot(pane_id, argv, cwd, key, label):
+def run_in_slot(pane_id, argv, cwd, key, label, focus=True):
     """Replace whatever runs in a slot with an agent; it falls back to idle on exit."""
     exe_dir = os.path.dirname(argv[0])
     cmd = "PATH=%s:\"$PATH\" %s%s; exec %s" % (
@@ -287,21 +290,93 @@ def run_in_slot(pane_id, argv, cwd, key, label):
     tmux("clear-history", "-t", pane_id)        # the placeholder's redraws are not the agent's scrollback
     for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", cwd)):
         tmux("set-option", "-p", "-t", pane_id, opt, val)
-    for opt in ("@adeck_hidden", "@adeck_quiet"):
+    for opt in ("@adeck_hidden", "@adeck_quiet", "@adeck_remote"):
         tmux("set-option", "-p", "-u", "-t", pane_id, opt)
-    tmux("select-pane", "-t", pane_id)
+    if focus:
+        tmux("select-pane", "-t", pane_id)
+
+
+def open_quietly(argv, cwd, key, label):
+    """Start something for the web page: in a free window as the left panel would, but nobody at the
+    desk is asked and the focus there stays. With four windows in use it runs as a hidden one.
+    Returns the pane id ('' if tmux made no window)."""
+    def free():
+        ps = panes()
+        sb = sidebar(ps)
+        return next((p.id for _k, p in sorted(slots(ps).items()) if sb and p.window == sb.window and not p.key), "")
+
+    pane_id = free()
+    if not pane_id:
+        apply_layout("auto", extra=1)
+        pane_id = free()
+    if pane_id:
+        run_in_slot(pane_id, argv, cwd, key, label, focus=False)
+        return pane_id
+    pane_id = tmux("new-window", "-d", "-t", SESSION + ":", "-P", "-F", "#{pane_id}", idle_cmd())
+    if pane_id:
+        run_in_slot(pane_id, argv, cwd, key, label, focus=False)
+        tmux_seq([("set-option", "-p", "-t", pane_id, "@adeck_hidden", "1"),
+                  ("set-option", "-p", "-t", pane_id, "@adeck_slot", str(max(slots(), default=0) + 1))])
+    return pane_id
 
 
 def hide_slot(pane_id):
-    """Take a window off the screen; what runs in it carries on. focus() shows it again."""
-    p = next((p for p in panes() if p.id == pane_id and p.slot and p.key), None)
+    """Take a window off the screen; what runs in it carries on. focus() shows it again.
+
+    Asked for the left panel, it takes the window that had the focus last, or the only one there is."""
+    ps = panes()
+    sb = sidebar(ps)
+    if sb and pane_id == sb.id:
+        shown = [p for p in ps if p.slot and p.key and p.window == sb.window]
+        last = tmux("display-message", "-p", "-t", sb.window + ".{last}", "#{pane_id}")
+        pane_id = last if any(p.id == last for p in shown) else shown[0].id if len(shown) == 1 else ""
+    p = next((p for p in ps if p.id == pane_id and p.slot and p.key), None)
     if p:
+        tmux("set-option", "-p", "-u", "-t", p.id, "@adeck_remote")
         tmux("set-option", "-p", "-t", p.id, "@adeck_hidden", "1")
         apply_layout("auto")
 
 
+def fit_slot(pane_id, cols, rows):
+    """Give a window the size of a phone's screen. It leaves the deck's screen for that (a tmux
+    window of its own can have any size); the deck shows it as (remote) and Alt-N takes it back."""
+    p = next((p for p in panes() if p.id == pane_id and p.slot and p.key), None)
+    if not p:
+        return False
+    if not p.remote:
+        was = "hidden" if p.hidden else str(p.slot)
+        if not p.hidden:
+            hide_slot(p.id)
+        tmux("set-option", "-p", "-t", p.id, "@adeck_remote", was)
+        p = next((q for q in panes() if q.id == pane_id), None)
+        if not p or p.window == p.main_window:
+            return False
+    tmux("resize-window", "-t", p.id, "-x", str(cols), "-y", str(rows + 1))     # + 1: the title line
+    return True
+
+
+def unfit_slot(pane_id):
+    """Undo fit_slot: the window goes back to its place on the deck, if it was on the screen."""
+    ps = panes()
+    p = next((p for p in ps if p.id == pane_id), None)
+    if not p or not p.remote:
+        tmux("set-option", "-p", "-u", "-t", pane_id, "@adeck_remote")
+        return
+    shown = [q for _k, q in sorted(slots(ps).items()) if q.key and not q.hidden]
+    cmds = [("set-option", "-p", "-u", "-t", p.id, "@adeck_remote")]
+    if p.remote.isdigit() and len(shown) < 4:
+        shown.insert(min(int(p.remote) - 1, len(shown)), p)
+        rest = [q for _k, q in sorted(slots(ps).items()) if q not in shown]
+        cmds.append(("set-option", "-p", "-u", "-t", p.id, "@adeck_hidden"))
+        cmds += [("set-option", "-p", "-t", q.id, "@adeck_slot", str(k)) for k, q in enumerate(shown + rest, 1)]
+        tmux_seq(cmds)
+        apply_layout("auto")
+    else:                                            # it stays hidden, with the deck's size again
+        tmux_seq(cmds + [("resize-window", "-A", "-t", p.id), ("set-option", "-w", "-u", "-t", p.id, "window-size")])
+
+
 def close_slot(pane_id):
-    for opt in ("@adeck_key", "@adeck_label", "@adeck_cwd", "@adeck_hidden", "@adeck_quiet"):
+    for opt in ("@adeck_key", "@adeck_label", "@adeck_cwd", "@adeck_hidden", "@adeck_quiet", "@adeck_remote"):
         tmux("set-option", "-p", "-u", "-t", pane_id, opt)
     tmux("respawn-pane", "-k", "-t", pane_id, idle_cmd())
     apply_layout("auto")
@@ -330,13 +405,21 @@ def focus(slot):
         elif sb:
             tmux("select-pane", "-t", sb.id)
         return
-    sb = sidebar(ps)
     p = slots(ps).get(slot)
-    if p and sb and p.window != sb.window:           # hidden or parked: back on the screen
-        tmux("set-option", "-p", "-u", "-t", p.id, "@adeck_hidden")
+    if p:
+        show_slot(p.id)                              # renumbers: from here on only the pane id is right
+        tmux("select-pane", "-t", p.id)
+
+
+def show_slot(pane_id):
+    """Put a hidden or parked window back on the screen; the focus stays where it is."""
+    ps = panes()
+    sb = sidebar(ps)
+    p = next((p for p in ps if p.id == pane_id and p.slot), None)
+    if p and sb and p.window != sb.window:
+        for opt in ("@adeck_hidden", "@adeck_remote"):
+            tmux("set-option", "-p", "-u", "-t", p.id, opt)
         shown = sorted(k for k, q in slots(ps).items() if q.key and not q.hidden and q.id != p.id)
         if len(shown) >= 4:                          # no room: the last window makes way
             tmux("set-option", "-p", "-t", slots(ps)[shown[-1]].id, "@adeck_hidden", "1")
-        apply_layout("auto")                         # renumbers: from here on only the pane id is right
-    if p:
-        tmux("select-pane", "-t", p.id)
+        apply_layout("auto")

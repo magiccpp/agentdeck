@@ -65,6 +65,9 @@ HELP = [
     "  m favourite (stays on top)  :fav",
     ":e file  :Ex dir  :cd dir",
     "",
+    ":web  :web 9000  :web off  control the",
+    "  deck from a phone's browser",
+    "",
     "Anywhere: Alt-n next window, Alt-0..9,",
     "Alt-h hide, Alt-s layout, Alt-z zoom,",
     "Alt-\\ this panel away / back (Alt-0 too),",
@@ -147,7 +150,7 @@ class Sidebar:
         self.sel = self.top = 0
         self.agent_filter = None            # None = all agents
         self.query = ""
-        self.mode = "list"                  # list search cmd rename new_agent switch_agent new_dir pick close help
+        self.mode = "list"                  # list search cmd rename new_agent switch_agent new_dir pick close help web
         self.msg = ""
         self.msg_until = 0
         self.pending = None                 # what to launch once a window is picked
@@ -351,11 +354,34 @@ class Sidebar:
         if sb and self.state.get("layout") != sb.layout:
             self.state["layout"] = sb.layout
             self.save()
+        if sb and sb.show_web:              # "1": started with --web, show where to go; "0": somebody
+            if sb.show_web == "1" and self.mode == "list":      # signed in, so take the address away
+                self.show_web()
+            elif sb.show_web == "0" and self.mode == "web":
+                self.mode = "list"
+            t.tmux("set-option", "-gu", "@adeck_web_show")
         want = t.slot_order(sb.layout) if sb else []
         if sb and sorted(want) != sorted(k for k, p in t.slots(self.panes).items()
                                           if k in want and p.window == sb.window):
             t.apply_layout()                # a window vanished: put it back
             self.panes = t.panes()
+
+    def show_web(self):
+        """The web server's address, as text and as a QR code for a phone's camera."""
+        from . import web
+        urls = web.urls()
+        code = web.qr_text(urls[0]) if urls else []
+        self.web = (code, urls)
+        self.mode = "web"
+
+    def web_command(self, arg):
+        """:web [[host:]port | off]"""
+        from . import web
+        if arg == "off":
+            web.stop()
+            return self.note("web server stopped")
+        err = web.start(arg)
+        self.note(err, 8) if err else self.show_web()
 
     def autoclose(self):
         """Minutes an agent window may sit idle before it is closed; 0 = never."""
@@ -914,6 +940,8 @@ class Sidebar:
             n = self.autoclose()
             self.note("idle agent windows are closed after %g minutes" % n if n
                       else "idle agent windows are not closed", 6)
+        elif cmd == "web":
+            self.web_command(arg)
         elif is_cmd("h", "help"):
             self.mode = "help"
         elif cmd in ("mv", "move") and not self.files_tab:       # :mv [folder]   no name: out of its folder
@@ -1013,7 +1041,7 @@ class Sidebar:
             mark = "●" if p.key else "○"
             text = " %d %s %s" % (k, mark, p.label or "empty")
             if hidden:                      # a long name gives way, so that the word stays in sight
-                text = clip(text, w - 11) + " (hidden)"
+                text = clip(text, w - 11) + (" (remote)" if p.remote else " (hidden)")
             agent = p.key.split(":")[1] if p.key.startswith("new:") else p.key.split(":")[0]
             self.put(y, 0, text, (self.color.get(agent, 0) if p.key else dim) | (dim if hidden else 0))
             y += 1
@@ -1058,6 +1086,8 @@ class Sidebar:
                 self.put(y + i, 1, line)
             if len(HELP) > rows:            # does not fit: j / k scroll
                 self.put(y + rows + 1, 1, "-- j/k scroll, other key closes --", curses.A_BOLD)
+        elif self.mode == "web":
+            self.draw_web(w)
         elif self.files_tab:
             self.draw_files(y, rows, w)
         else:
@@ -1099,6 +1129,10 @@ class Sidebar:
                          base | (bold if marked else 0))
                 self.put(y + i, w - 1 - len(right), right,
                          base | (0 if selected else (self.color["open"] if s.key in open_in else dim)))
+
+        if self.mode == "web":
+            scr.refresh()
+            return
 
         # details of the selected session
         s = self.current()
@@ -1236,6 +1270,28 @@ class Sidebar:
             self.put(y, x, t, k)
             x += len(t)
 
+    def draw_web(self, w):
+        """The whole panel: the QR code (dark on light, or cameras do not read it) and the addresses."""
+        self.scr.erase()
+        h = self.scr.getmaxyx()[0]
+        code, urls = self.web
+        self.put(0, 1, "Open on your phone", curses.A_BOLD)
+        y = 2
+        if code and len(code[0]) < w and len(code) + 4 < h:
+            for line in code:
+                self.put(y, max(0, (w - 1 - len(line)) // 2), line, self.color["qr"])
+                y += 1
+            y += 1
+        for u in urls:
+            for i in range(0, len(u), w - 3):
+                self.put(y, 1, u[i:i + w - 3])
+                y += 1
+            y += 1
+        for line in ("Who has this address can type in your", "windows: keep it to yourself.", "",
+                     ":web off stops it.  Any key closes this."):
+            self.put(y, 1, line, curses.A_DIM)
+            y += 1
+
     def draw_popup(self, w):
         """A box over the list: the folders to move to. The window is one curses screen, so a
         "dialog" is simply drawn last, on top of what is there."""
@@ -1272,6 +1328,8 @@ class Sidebar:
                 self.htop = getattr(self, "htop", 0) + step
             else:
                 self.mode, self.htop = "list", 0
+        elif m == "web":
+            self.mode = "list"
         elif m == "search":
             which = "fquery" if self.files_tab else "query"
             q = getattr(self, which)
@@ -1601,6 +1659,8 @@ class Sidebar:
                                          ("hot", 196 if many else curses.COLOR_RED)), 1):
             curses.init_pair(i, fg, -1)
             self.color[name] = curses.color_pair(i)
+        curses.init_pair(30, 16 if many else curses.COLOR_BLACK, 231 if many else curses.COLOR_WHITE)
+        self.color["qr"] = curses.color_pair(30)
         curses.mousemask(curses.ALL_MOUSE_EVENTS)
         curses.mouseinterval(250)
         self.scr.timeout(1000)
@@ -1659,18 +1719,25 @@ def code_stamp():
     return out
 
 
-def restart_if_updated(started_with):
-    """Re-exec the sidebar on new code, once the files are complete and compile."""
+def new_code(started_with):
+    """The source has changed, and the files are complete and compile."""
     try:
         now = code_stamp()
         if now == started_with:
-            return
+            return False
         d = os.path.dirname(os.path.abspath(__file__))
         for name, _m, _s in now:
             with open(os.path.join(d, name), encoding="utf-8") as f:
                 compile(f.read(), name, "exec")
     except (OSError, SyntaxError, ValueError):
-        return                              # half-written or broken: keep running the old code
+        return False                        # half-written or broken: keep running the old code
+    return True
+
+
+def restart_if_updated(started_with):
+    """Re-exec the sidebar on new code."""
+    if not new_code(started_with):
+        return
     curses.endwin()
     os.execv(sys.executable, [sys.executable, "-m", "agentdeck.sidebar"])
 

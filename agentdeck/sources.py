@@ -212,8 +212,11 @@ def _cached(name, paths, parse):
         fresh[path] = ent
         out.append((path, st, ent))
     if dirty or len(fresh) != len(cache):
-        try:
-            json.dump(fresh, open(cache_file, "w"))
+        try:                                # the web server reads and writes the same file: never half of it
+            tmp = "%s.%d" % (cache_file, os.getpid())
+            with open(tmp, "w") as f:
+                json.dump(fresh, f)
+            os.replace(tmp, cache_file)
         except OSError:
             pass
     return out
@@ -308,7 +311,7 @@ def load_opencode():
             if where:
                 q += " where " + " and ".join(where)
             for sid, title, d, tc, tu in con.execute(q):
-                out.append(Session("opencode", sid, _one_line(title) or "(untitled)", d or "",
+                out.append(Session("opencode", sid, _one_line(title or "") or "(untitled)", d or "",
                                    (tu or tc or 0) / 1000.0, (tc or 0) / 1000.0, db))
         finally:
             con.close()

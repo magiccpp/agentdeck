@@ -37,6 +37,7 @@ CLIs you use (`claude`, `opencode`, `copilot`, `cursor-agent`, `codex`, `perplex
 
 ```
 bin/agentdeck            # or symlink it into ~/.local/bin
+agentdeck --web          # the same, and control it from a phone's browser too (see below)
 agentdeck --kill         # stop the deck and every agent in it
 ```
 
@@ -59,6 +60,50 @@ a variable you have exported since, such as `EDITOR` in `~/.bashrc`, or a change
 Windows opened from then on have it; programs that already run keep the environment they
 were started with, so restart an agent (close its window, `Enter` on the session) to give
 it the new value.
+
+## From a phone
+
+```
+agentdeck --web              # port 8765 on every network interface
+agentdeck --web 9000         # another port;  --web 127.0.0.1:8765  this computer only
+agentdeck --web off          # stop it; the deck goes on
+```
+
+The deck starts (or is attached) as always, and the left panel shows a QR code: scan it and
+the deck opens in the phone's browser, signed in. `:web`, `:web 9000` and `:web off` do the
+same in a deck that is already open. While the server runs, the status line says so on the
+right. It stops with the deck, and keeps running when you detach.
+
+The page lists the windows (working or quiet, for how long) and all sessions. Tap a session
+to resume it, **+ New** to start one, a window to see and use it:
+
+- The field at the bottom sends a message and Enter. **Live** sends every key as it is typed
+  instead (vim, menus, the left panel). The buttons above it are the keys a phone does not have;
+  **Ctrl** goes with the next letter.
+- A window is shown as it is on the desk, so a wide one is small on a phone. **Fit** gives it the
+  size of the phone's screen. For that time it is off the deck's screen, listed as `(remote)`;
+  `Alt-N` or **Fit** again brings it back to its place, and so does leaving the page for 20 seconds.
+- Swipe to scroll; programs that fill the screen (opencode, vim) get the mouse wheel and taps.
+- **Left panel** is the deck's own list with all its keys: delete, star, rename, folders, files.
+
+The terminal keeps working all the while: the browser is not a second terminal attached to the
+deck, so it changes neither its size nor its focus. Both can type into the same window.
+A session opened from the phone gets a window on the deck, or runs hidden if four are open.
+
+**Who can get in.** Whoever has the address with its token can run commands as you. The token is in
+`~/.config/agentdeck/web-token` (readable by you only; delete the file and start the server again
+for a new one, which signs every browser out). Only private addresses are answered. The page is
+plain HTTP, so on a network you do not trust, or from outside your home, put something with
+encryption in front of it:
+
+- [Tailscale](https://tailscale.com) on both devices: use this computer's `100.x` address as it is,
+  or `agentdeck --web 127.0.0.1:8765` with `tailscale serve 8765`.
+- Any other HTTPS proxy or tunnel to `127.0.0.1:8765`. Set `AGENTDECK_WEB_URL=https://…` to have
+  the QR code show that address.
+
+In WSL 2 the phone cannot reach the address of the Linux side unless WSL uses
+`networkingMode=mirrored` (in `%UserProfile%\.wslconfig`, and Windows' firewall lets the port in)
+or Tailscale runs inside WSL.
 
 ## Keys
 
@@ -113,6 +158,7 @@ Windows and leaving
 | `Ctrl-W o` or `:only`, `Ctrl-W v` or `:vs`, `:layout 1..4` | force 1 to 4 windows (`:layout auto` goes back to one per running program) |
 | `:hide 2` (`:hide` asks which) | take a window off the screen; what runs in it carries on – see `Alt-h` below |
 | `Ctrl-W c` or `:close 2` | close a window (stops what runs in it) |
+| `:web [[host:]port]`, `:web off` | control the deck from a phone's browser – see [above](#from-a-phone) |
 | `:autoclose 60`, `:autoclose off` | close agent windows that have been idle that many minutes (default 60) – see below |
 | `:q` or `ZZ` | detach; agents keep running |
 | `:qa!` | stop every agent and quit (`:qa` refuses while agents run) |
@@ -144,7 +190,7 @@ Anywhere (handled by tmux, so they work while an agent or vim has focus):
 | `Alt-n` | next terminal: left panel → window 1 → 2 … → left panel. `Tab` is never taken; it always goes to the program in the window |
 | `Alt-0` | focus the left panel |
 | `Alt-1` … `Alt-9` | focus a window; a hidden one comes back on the screen |
-| `Alt-h` | hide the focused window: the agent keeps running, the other windows take the room. It stays in the Windows list as `(hidden)`; `Alt-N` with its number there, or `Enter` on its session, shows it again |
+| `Alt-h` | hide the focused window (in the left panel: the window that had the focus before): the agent keeps running, the other windows take the room. It stays in the Windows list as `(hidden)`; `Alt-N` with its number there, or `Enter` on its session, shows it again |
 | `Alt-s` | cycle 1 → 2 → 3 → 4 windows by hand (the next window opened or closed returns to the automatic split) |
 | `Alt-\` | put the left panel away, so the agent windows get its width, and bring it back (`:side` does the same; `Alt-0` also brings it back) |
 | `Alt-z` | zoom the focused window to full screen and back |
@@ -253,6 +299,7 @@ window: pane 0 is the curses history browser, the others are the agent windows.
 | `agentdeck/idle.py` | placeholder shown in an empty window |
 | `agentdeck/watch.py` | is a window idle: what its terminal shows, what its processes do |
 | `agentdeck/usage.py`, `agentdeck/statusline.py` | usage and limits of the running agents; the status line hook that collects Claude Code's |
+| `agentdeck/web.py`, `agentdeck/webui/` | the web server (`--web`, `:web`) and its page |
 | `agentdeck/ctl.py` | called by tmux key bindings and resize hooks |
 
 Where the history comes from:
@@ -325,6 +372,8 @@ and keys injected without a terminal. `tools/test_stores.sh` checks opencode
 delete against a copy of the database, the Cursor and Codex parsers against
 synthetic stores, and the generated layout strings against tmux. `tools/test_batch.sh` compares
 the batch delete with `opencode session delete` on two copies of the database.
+`tools/test_web.py` tests the web server against a deck of its own, `tools/test_web_phone.js`
+its page on emulated phones and in a desktop browser (needs Playwright).
 
 ## License
 

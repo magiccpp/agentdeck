@@ -93,7 +93,7 @@ def configure():
         ("-g", "status-style", "bg=colour236,fg=colour248"),
         ("-g", "status-left", "#[fg=colour214,bold] AgentDeck #[default]" + KEYS),
         ("-g", "status-left-length", "200"),
-        ("-g", "status-right", ""),
+        ("-g", "status-right", "#{?@adeck_web,#[fg=colour114]web #{@adeck_web} ,}"),     # set while the web server runs
         ("-g", "window-status-format", ""),
         ("-g", "window-status-current-format", ""),
         ("-g", "pane-border-status", "top"),
@@ -107,9 +107,11 @@ def configure():
     ctl = lambda *a: t.pycmd("agentdeck.ctl", *a)
     for n in range(10):
         t.tmux("bind-key", "-n", "M-%d" % n, "run-shell", "-b", ctl("focus", n))
-    # Alt-h takes the focused window off the screen; what runs in it carries on
-    t.tmux("bind-key", "-n", "M-h", "if-shell", "-F", "#{@adeck_key}",
-           "run-shell -b '%s #{pane_id}'" % ctl("hide"), "send-keys M-h")
+    # Alt-h takes the focused window off the screen; what runs in it carries on. In the left panel it
+    # is the window that had the focus before. M-H is the same key with Caps Lock on.
+    for key in ("M-h", "M-H"):
+        t.tmux("bind-key", "-n", key, "if-shell", "-F", "#{||:#{@adeck_key},#{@adeck_role}}",
+               "run-shell -b '%s #{pane_id}'" % ctl("hide"), "send-keys " + key)
     # Alt-n walks sessions -> window 1 -> 2 ... Tab is never taken: the agents use it
     # themselves (Claude Code changes the effort with it, shells complete with it).
     t.tmux("bind-key", "-n", "M-n", "run-shell", "-b", ctl("next"))
@@ -125,6 +127,8 @@ def main():
     ap = argparse.ArgumentParser(prog="agentdeck", description="Terminal manager for AI coding agents.")
     ap.add_argument("--kill", action="store_true", help="stop the deck and every agent running in it")
     ap.add_argument("--no-attach", action="store_true", help="create the deck but do not attach")
+    ap.add_argument("--web", nargs="?", const="", metavar="[HOST:]PORT",
+                    help="also serve the deck to a browser, e.g. on a phone (default port 8765); 'off' stops that")
     ap.add_argument("--size", default="", help="COLSxROWS for a deck created without a terminal")
     ap.add_argument("--version", action="version", version=__version__)
     a = ap.parse_args()
@@ -148,6 +152,17 @@ def main():
         create(cols, rows)
     else:
         sync_env()
+    if a.web is not None:
+        from . import web
+        if a.web == "off":
+            web.stop()
+        else:
+            err = web.start(a.web)
+            if err:
+                sys.exit("agentdeck: " + err)
+            print("\n".join(web.qr_ansi(web.urls()[0]) + web.urls()))
+            t.toggle_side(show=True)
+            t.tmux("set-option", "-g", "@adeck_web_show", "1")      # the left panel shows the address too
     if a.no_attach:
         return
     os.environ.pop("TMUX", None)                         # allow running inside another tmux
