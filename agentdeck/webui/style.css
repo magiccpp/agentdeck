@@ -70,6 +70,12 @@ body.page { height: auto; overflow: auto; max-width: 620px; margin: 0 auto; padd
 #mic svg { display: block; margin: auto; } #mic[aria-pressed=true] { background: var(--hot); border-color: var(--hot); color: #fff; animation: pulse 1.6s infinite; }
 .speaking #text { border-color: var(--hot); }
 #voicebox p { margin: 0 0 12px; }
+#watching { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; border: 1px solid #3f6b38; color: var(--ok); }
+#waiting { margin: auto; padding: 0 24px; text-align: center; color: var(--dim); }
+/* somebody who came by the link of a shared session: the window alone, and only some may type */
+.guest #list, .guest #back, .guest #nothing, .watcher #keys, .watcher #say { display: none !important; }
+.guest #view { left: 0; visibility: visible; } .watcher #down { bottom: 20px; }
+.guest.writer #watching { border-color: var(--main); color: var(--main); }
 #nothing { display: none; margin: auto; color: var(--dim); }
 dialog { background: var(--bg); color: inherit; border: 1px solid var(--line); border-radius: 14px; width: min(440px, 94vw); padding: 16px; }
 dialog::backdrop { background: #000a; } dialog h2 { margin-top: 0; font-size: 17px; color: inherit; }

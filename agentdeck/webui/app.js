@@ -7,6 +7,8 @@ const store = (k, v) => { try { if (v === undefined) return localStorage.getItem
 
 let deck = {windows: [], agents: [], panel: ""}, agent = "", pick = "claude";
 let pane = "", es = null, heard = 0, meta = null, wantFit = false, wasFit = false;
+let guest = "";                                                 // came by the link of a shared session: its name for the server
+let writes = true;                                              // may type: everybody but a guest who can only watch
 let size = +store("size") || 13, zoom = +store("zoom") || 1, cw = 0, lh = 0, font = 0, full = {};
 
 // ------------------------------------------------------------------ server
@@ -15,8 +17,8 @@ async function api(path, body) {
   const r = await fetch("/api/" + path, body === undefined ? {} :
     {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const d = await r.json().catch(() => ({}));
-  if (r.status === 401 && path !== "login") { signIn(); throw new Error("sign in"); }
-  if (!r.ok) throw new Error(d.error || "error " + r.status);
+  if (r.status === 401 && path !== "login" && !guest) { signIn(); throw new Error("sign in"); }
+  if (!r.ok) throw Object.assign(new Error(d.error || "error " + r.status), {status: r.status});
   return d;
 }
 
@@ -34,7 +36,11 @@ async function useToken(t) {
   catch (e) { signIn(); oops(e); }
 }
 const tokenIn = s => (s.match(/[#&]t=([\w-]+)/) || [0, s.trim()])[1];
-$("login").onsubmit = e => { e.preventDefault(); useToken(tokenIn($("token").value)); };
+$("login").onsubmit = e => {
+  e.preventDefault();
+  const v = $("token").value, s = v.match(/#s=[\w-]+/);
+  if (s) location.hash = s[0]; else useToken(tokenIn(v));       // (the link of a shared session loads the page anew)
+};
 
 // ------------------------------------------------------------------ the list
 
@@ -70,7 +76,7 @@ function drawWindows() {
   const out = deck.windows.map(w => {
     const right = pill(w);
     const where = {remote: "sized for a browser", hidden: "hidden on the desk"}[w.where];
-    const r = row(w.agent, w.label.replace(/^\w+: /, ""), right, `${w.slot} · ${w.cwd || w.agent}${where ? " · " + where : ""}`, () => go(w.id));
+    const r = row(w.agent, w.label.replace(/^\w+: /, ""), right, `${w.slot} · ${w.cwd || w.agent}${where ? " · " + where : ""}${w.shared ? " · " + w.shared : ""}`, () => go(w.id));
     r.classList.add("active"); r.classList.toggle("now", w.id === pane);
     return r;
   });
@@ -142,7 +148,7 @@ function route() {
   if (!m) leave();
   refresh();
 }
-addEventListener("hashchange", route);
+addEventListener("hashchange", () => { if (guest || /^#[st]=/.test(location.hash)) location.reload(); else route(); });
 $("back").onclick = () => { location.hash = ""; };
 
 function leave() {
@@ -159,14 +165,16 @@ function watch(id) {
 function connect() {
   if (es) es.close();
   heard = Date.now();
-  const me = es = new EventSource("/api/stream?pane=" + encodeURIComponent(pane));
+  const me = es = new EventSource("/api/stream?" + (guest ? "share=" + guest : "pane=" + encodeURIComponent(pane)));
   me.onmessage = e => { if (me === es) { alive(); show(JSON.parse(e.data)); } };
   me.addEventListener("ping", () => { if (me === es) alive(); });
-  me.addEventListener("gone", () => { if (me === es) { toast("That window was closed"); location.hash = ""; leave(); } });
+  me.addEventListener("out", () => { if (me === es) { es.close(); es = null; guest ? look() : loadState().catch(oops); } });
+  me.addEventListener("gone", () => { if (me === es && guest) { es.close(); es = null; look(); } else if (me === es) { toast("That window was closed"); location.hash = ""; leave(); } });
   me.onerror = async () => {
     if (me !== es) return;
     $("offline").hidden = false;
     if (me.readyState !== EventSource.CLOSED) return;           // it tries again by itself
+    if (guest) { es = null; clearTimeout(looking); looking = setTimeout(look, 2000); return; }
     try { if (!(await api("state")).windows.concat({id: deck.panel}).some(w => w.id === pane)) { location.hash = ""; return leave(); } } catch (e) { /* still offline */ }
     setTimeout(() => { if (me === es) connect(); }, 2000);
   };
@@ -291,11 +299,45 @@ $("menu").onclick = async e => {
   }
 };
 
+// ------------------------------------------------------------------ a shared session
+
+async function beGuest(token) {
+  document.body.classList.add("guest", "watcher"); writes = false;
+  $("login").hidden = true; $("app").hidden = false; $("app").classList.add("open"); $("watching").hidden = false;
+  try { guest = (await api("login", {share: token})).share; look(); }
+  catch (e) {
+    wait(e.status === 401 ? "This link does not work any more. Ask for a new one." : "No connection to the deck.");
+    if (e.status !== 401) setTimeout(() => beGuest(token), 4000);
+  }
+}
+function wait(why) {
+  pane = ""; meta = null; $("waiting").textContent = why; $("waiting").hidden = false;
+  for (const id of ["term", "more", "offline", "down", "menu"]) $(id).hidden = true;
+}
+let looking;
+async function look() {                                         // until the session has a window
+  clearTimeout(looking);
+  try {
+    const d = await api("shared?share=" + guest);
+    $("label").textContent = d.label; document.title = d.label + " · AgentDeck";
+    if (writes !== d.write) { writes = d.write; setLive(writes && desk); }
+    $("watching").textContent = writes ? "you can type" : "watching";
+    document.body.classList.toggle("writer", writes); document.body.classList.toggle("watcher", !writes);
+    if (d.open) { $("waiting").hidden = true; $("term").hidden = false; pane = "shared"; return connect(); }
+    wait("This session has no window at the moment. It shows here as soon as it has one.");
+  } catch (e) {
+    document.body.classList.add("watcher");
+    wait(e.status === 401 ? "This session is no longer shared." : "No connection to the deck. Trying again…");
+    if (e.status === 401) { $("watching").hidden = true; return; }
+  }
+  looking = setTimeout(look, 3000);
+}
+
 // ------------------------------------------------------------------ typing
 
 let queue = [], sending = false;
 function send(...items) {                                       // one request at a time, so that keys stay in order
-  if (!pane) return;
+  if (!pane || !writes) return;
   for (const it of items) {
     const last = queue[queue.length - 1];
     if (last && last.pane === pane && it.text && last.text && !it.whole && !last.whole) last.text += it.text;
@@ -307,7 +349,7 @@ async function flush() {
   sending = true;
   while (queue.length) {
     const to = queue[0].pane, n = queue.findIndex(i => i.pane !== to), items = queue.splice(0, n < 0 ? queue.length : n);
-    try { await api("type", {pane: to, items}); }
+    try { await api(guest ? "type?share=" + guest : "type", {pane: to, items}); }
     catch (e) {
       queue = []; oops(e);
       const lost = items.filter(i => i.whole).map(i => i.text).join("\n");       // a message is not lost with the connection
@@ -508,7 +550,7 @@ term.addEventListener("wheel", e => {
 term.addEventListener("click", e => {
   if (!meta || getSelection().toString() || touch && (touch.moved || Date.now() - touch.at > 500)) return;
   if (meta.mouse) send({mouse: 0, ...cellAt(e.clientX, e.clientY)});
-  if (desk) text.focus({preventScroll: true});
+  if (desk && writes) text.focus({preventScroll: true});
 });
 
 // ------------------------------------------------------------------ going on
@@ -519,11 +561,11 @@ function screenSize() {                                         // iOS keeps the
 }
 if (window.visualViewport) { visualViewport.addEventListener("resize", screenSize); visualViewport.addEventListener("scroll", screenSize); }
 function refresh() {
-  if (document.hidden || $("app").hidden || pane && !wide.matches) return;
+  if (guest || document.hidden || $("app").hidden || pane && !wide.matches) return;
   loadState().catch(() => {});
 }
 setInterval(refresh, 3000);
-setInterval(() => { if (!document.hidden && !$("app").hidden && (!pane || wide.matches)) loadSessions().catch(() => {}); }, 20000);
+setInterval(() => { if (!guest && !document.hidden && !$("app").hidden && (!pane || wide.matches)) loadSessions().catch(() => {}); }, 20000);
 function wake() { if (!document.hidden && pane && Date.now() - heard > 15000) { $("offline").hidden = false; connect(); } }
 setInterval(wake, 5000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { wake(); refresh(); } });
@@ -533,6 +575,7 @@ async function begin() {
   $("app").hidden = false; $("trust").hidden = location.protocol !== "https:"; drawFilter(); route();
   loadSessions().catch(oops);
 }
-const t = location.hash.match(/^#t=/) && tokenIn(location.hash);
-if (t) { history.replaceState(null, "", "/"); useToken(t); }
+const t = location.hash.match(/^#t=/) && tokenIn(location.hash), s = location.hash.match(/^#s=([\w-]+)/);
+if (s) beGuest(s[1]);                                           // the link stays in the address bar, to be kept or passed on
+else if (t) { history.replaceState(null, "", "/"); useToken(t); }
 else begin().catch(e => { if (e.message !== "sign in") { oops(e); setTimeout(() => location.reload(), 3000); } });

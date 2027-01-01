@@ -7,9 +7,11 @@ import re
 import shlex
 import shutil
 import sys
+import textwrap
 import time
 import unicodedata
 
+from . import shares
 from . import sources as src
 from . import tmuxctl as t
 from . import watch
@@ -67,6 +69,12 @@ HELP = [
     "",
     ":web  :web 9000  :web off  control the",
     "  deck from a phone's browser",
+    ":web newkey  a new key, all others out",
+    "S          share the session by a link:",
+    "           w = watch only, t = may type",
+    ":share [2]  :share write [2]  the same,",
+    "  for a window",
+    ":unshare [2]  :unshare all   take it back",
     "",
     "Anywhere: Alt-n next window, Alt-0..9,",
     "Alt-h hide, Alt-s layout, Alt-z zoom,",
@@ -150,7 +158,7 @@ class Sidebar:
         self.sel = self.top = 0
         self.agent_filter = None            # None = all agents
         self.query = ""
-        self.mode = "list"                  # list search cmd rename new_agent switch_agent new_dir pick close help web
+        self.mode = "list"                  # list search cmd rename new_agent switch_agent new_dir pick close help web share share_how
         self.msg = ""
         self.msg_until = 0
         self.pending = None                 # what to launch once a window is picked
@@ -375,9 +383,47 @@ class Sidebar:
         self.web = (code, urls, web.fingerprint())
         self.mode = "web"
 
-    def web_command(self, arg):
-        """:web [[host:]port | off]"""
+    def share(self, arg="", write=False):
+        """A link for others to watch a session, or to type in it too: the selected one, or that of
+        window arg."""
         from . import web
+        s = self.current()
+        p = t.slots(self.panes).get(int(arg)) if arg.isdigit() else None
+        if arg and not (p and p.key):
+            return self.note("no window %s" % arg)
+        if not arg and (not s or s.agent == "folder" or self.files_tab):
+            return self.note("select a session, or :share 2 for window 2", 5)
+        key, label = (p.key, p.label) if p else (s.key, "%s: %s" % (s.agent, clip(s.title, 60)))
+        err = "" if web.running() else web.start()
+        if err:
+            return self.note(err, 8)
+        try:
+            urls = web.urls(shares.add(key, label, write))
+        except OSError as e:
+            return self.note("cannot share it: %s" % e, 8)
+        t.tmux("set-buffer", "-w", "--", urls[0])
+        self.web = (web.qr_text(urls[0]), urls, "")
+        self.shared = (key, label, write)
+        self.mode = "share"
+
+    def unshare(self, arg=""):
+        """:unshare [window | all]"""
+        s = self.current()
+        p = t.slots(self.panes).get(int(arg)) if arg.isdigit() else None
+        if arg and arg != "all" and not (p and p.key):
+            return self.note("no window %s" % arg)
+        key = None if arg == "all" else p.key if p else s.key if s else "-"
+        n = shares.remove(key)
+        self.note("%d link%s taken back" % (n, "" if n == 1 else "s") if n else "not shared")
+
+    def web_command(self, arg):
+        """:web [[host:]port | off | newkey]"""
+        from . import web
+        if arg == "newkey":
+            web.new_token()
+            if not web.running():
+                return self.note("new key made; :web starts the server", 5)
+            return self.show_web()
         if arg == "off":
             web.stop()
             return self.note("web server stopped")
@@ -450,6 +496,7 @@ class Sidebar:
             if cand:
                 s = min(cand, key=lambda s: s.created)
                 t.tmux("set-option", "-p", "-t", p.id, "@adeck_key", s.key)
+                shares.rename(p.key, s.key)
                 taken.add(s.key)
                 del self.launched[p.key]
                 if p.key in self.handoff:
@@ -943,6 +990,14 @@ class Sidebar:
                       else "idle agent windows are not closed", 6)
         elif cmd == "web":
             self.web_command(arg)
+        elif cmd == "share":                          # :share [watch | write] [window]
+            bits = arg.split()
+            how = bits.pop(0) if bits and bits[0] in ("watch", "write") else "watch"
+            if len(bits) > 1:
+                return bad()
+            self.share("".join(bits), how == "write")
+        elif cmd == "unshare":
+            self.unshare(arg)
         elif is_cmd("h", "help"):
             self.mode = "help"
         elif cmd in ("mv", "move") and not self.files_tab:       # :mv [folder]   no name: out of its folder
@@ -1031,6 +1086,9 @@ class Sidebar:
         # agent windows
         sb = t.sidebar(self.panes)
         sl = t.slots(self.panes)
+        shared = {}                         # session -> mark: others can watch it, or type in it
+        for s in shares.load():
+            shared[s["key"]] = "✎ " if s.get("write") else shared.get(s["key"], "⇆ ")
         self.put(y, 0, " Windows", bold)
         self.put(y, w - 13, "".join("[%d]" % n if n == self.layout() else " %d " % n for n in t.LAYOUTS), dim)
         y += 1
@@ -1040,7 +1098,7 @@ class Sidebar:
             if not p.key and hidden:
                 continue
             mark = "●" if p.key else "○"
-            text = " %d %s %s" % (k, mark, p.label or "empty")
+            text = " %d %s %s%s" % (k, mark, shared.get(p.key, ""), p.label or "empty")
             if hidden:                      # a long name gives way, so that the word stays in sight
                 text = clip(text, w - 11) + (" (remote)" if p.remote else " (hidden)")
             agent = p.key.split(":")[1] if p.key.startswith("new:") else p.key.split(":")[0]
@@ -1087,7 +1145,7 @@ class Sidebar:
                 self.put(y + i, 1, line)
             if len(HELP) > rows:            # does not fit: j / k scroll
                 self.put(y + rows + 1, 1, "-- j/k scroll, other key closes --", curses.A_BOLD)
-        elif self.mode == "web":
+        elif self.mode in ("web", "share"):
             self.draw_web(w)
         elif self.files_tab:
             self.draw_files(y, rows, w)
@@ -1116,6 +1174,7 @@ class Sidebar:
                     self.put(y + i, w - 1 - len(right), right, base | (0 if selected else dim))
                     continue
                 right = "▣%d" % open_in[s.key] if s.key in open_in else age(s.updated)
+                right = shared.get(s.key, "") + right
                 ind = 2 if s.key in home and not self.query else 0      # under its folder
                 self.put(y + i, 0, " " * (w - 1), base)
                 self.put(y + i, ind, "★" if s.key in self.starred else " ",
@@ -1131,7 +1190,7 @@ class Sidebar:
                 self.put(y + i, w - 1 - len(right), right,
                          base | (0 if selected else (self.color["open"] if s.key in open_in else dim)))
 
-        if self.mode == "web":
+        if self.mode in ("web", "share"):
             scr.refresh()
             return
 
@@ -1173,6 +1232,8 @@ class Sidebar:
             line = "Continue in: " + " ".join([opt(a) for a in others if src.find_bin(a)] + ["Esc"])
             if missing:
                 line += "   (not installed: %s)" % " ".join(missing)
+        elif self.mode == "share_how":
+            line = "Share:  w=watch only  t=may type  Esc"
         elif self.mode == "new_agent":
             missing = [opt(a) for a in src.ORDER if not src.find_bin(a)]
             line = "New: " + " ".join([opt(a) for a in src.ORDER if src.find_bin(a)] + ["s=shell"])
@@ -1276,8 +1337,15 @@ class Sidebar:
         self.scr.erase()
         h = self.scr.getmaxyx()[0]
         code, urls, seal = self.web
-        self.put(0, 1, "Open on your phone", curses.A_BOLD)
+        share = self.mode == "share"
+        if not share:
+            self.put(0, 1, "Open on your phone", curses.A_BOLD)
         y = 2
+        if share:
+            self.put(0, 1, "Share, for typing" if self.shared[2] else "Share, to watch only", curses.A_BOLD)
+            for y, line in enumerate(textwrap.wrap(self.shared[1], w - 3)[:2], 1):
+                self.put(y, 1, line)
+            y += 2
         if code and len(code[0]) < w and len(code) + 4 < h:
             for line in code:
                 self.put(y, max(0, (w - 1 - len(line)) // 2), line, self.color["qr"])
@@ -1289,14 +1357,31 @@ class Sidebar:
                 y += 1
             y += 1
         if seal:
-            self.put(y, 1, "The browser warns once: open it anyway,", curses.A_DIM)
-            self.put(y + 1, 1, "or add /cert to the address. SHA-256:", curses.A_DIM)
-            for i in range(0, len(seal), 32):
-                self.put(y + 2 + i // 32, 1, seal[i:i + 32], curses.A_DIM)
-            y += 3 + (len(seal) - 1) // 32 + 1
-        for line in ("Who has this address can type in your", "windows: keep it to yourself.", "",
-                     ":web off stops it.  Any key closes this."):
-            self.put(y, 1, line, curses.A_DIM)
+            n = min(32, w - 3)
+            for line in textwrap.wrap("The browser warns once: open it anyway, or add /cert to the address. SHA-256:", w - 2) \
+                    + [seal[i:i + n] for i in range(0, len(seal), n)]:
+                self.put(y, 1, line, curses.A_DIM)
+                y += 1
+            y += 1
+        if not share and urls:
+            for line in textwrap.wrap("Key: " + urls[0].split("#t=")[-1], w - 3, break_on_hyphens=False):
+                self.put(y, 1, line, curses.A_BOLD)
+                y += 1
+            y += 1
+        if not share:
+            say = ["Only who has the key gets in, and can type in your windows: keep it to yourself. "
+                   "S on a session makes a link for others.", ":web newkey  :web off  Any key closes."]
+        elif self.shared[2]:
+            say = ["The link is copied. Who has it can type in this session, and so run commands as you: "
+                   "only for people you trust with that. They must be in your network (or Tailscale).",
+                   "x  stops sharing.  Another key closes."]
+        else:
+            say = ["The link is copied. Who has it can watch this session, but not type, and sees nothing else of "
+                   "the deck. They must be in your network (or Tailscale).", "x  stops sharing.  Another key closes."]
+        for text in say:
+            for line in textwrap.wrap(text, w - 2):
+                self.put(y, 1, line, curses.A_DIM)
+                y += 1
             y += 1
 
     def draw_popup(self, w):
@@ -1335,8 +1420,14 @@ class Sidebar:
                 self.htop = getattr(self, "htop", 0) + step
             else:
                 self.mode, self.htop = "list", 0
-        elif m == "web":
+        elif m in ("web", "share"):
             self.mode = "list"
+            if m == "share" and ch == "x" and shares.remove(self.shared[0], self.shared[2]):
+                self.note("no longer shared: the link is dead", 5)
+        elif m == "share_how":
+            self.mode = "list"
+            if ch in ("w", "t"):
+                self.share(write=ch == "t")
         elif m == "search":
             which = "fquery" if self.files_tab else "query"
             q = getattr(self, which)
@@ -1531,6 +1622,8 @@ class Sidebar:
                 self.toggle_star()
         elif ch == "r" and cur:
             self.mode, self.text = "rename", cur.title
+        elif ch == "S" and cur and not vr:                   # asks what the others may do
+            self.mode = "share_how"
         elif ch in ("V", "v") and cur:
             self.visual = None if vr else cur.key
         elif ch == "u":

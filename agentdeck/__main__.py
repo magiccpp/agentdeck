@@ -101,7 +101,7 @@ def configure():
         ("-g", "pane-active-border-style", "fg=colour214"),
         ("-g", "pane-border-format",
          "#{?@adeck_role, Sessions ,#{?@adeck_slot, #{@adeck_slot} "
-         "#{?@adeck_label,#{@adeck_label},empty} ,}}"),
+         "#{?@adeck_label,#{@adeck_label},empty} #{?@adeck_shared,#[fg=colour114][#{@adeck_shared}]#[default] ,},}}"),
     ):
         t.tmux("set-option", scope, opt, val)
     ctl = lambda *a: t.pycmd("agentdeck.ctl", *a)
@@ -161,6 +161,7 @@ def main():
             if err:
                 sys.exit("agentdeck: " + err)
             print("\n".join(web.qr_ansi(web.urls()[0]) + web.urls()))
+            print("key: " + web.token())
             if web.fingerprint():
                 print("certificate SHA-256: " + web.fingerprint())
             t.toggle_side(show=True)

@@ -40,7 +40,7 @@ async function run(who, options, browser) {
     const rows = () => page.locator("#rows").innerText();
 
     await page.goto(info.url.split("#")[0]);
-    check(who, "without the token there is only the sign-in page", await until(() => page.locator("#login").isVisible()) && !await page.locator("#app").isVisible());
+    check(who, "without the key there is only the sign-in page", await until(() => page.locator("#login").isVisible()) && !await page.locator("#app").isVisible());
     await page.goto("about:blank");
     await page.goto(info.url);
     await page.waitForSelector("#sessions .item");
@@ -183,6 +183,59 @@ async function run(who, options, browser) {
     await ctx.setOffline(false);
     await tap("#send");
     check(who, "back online it is sent", await until(async () => (await rows()).includes("\nnot lost")), await rows());
+
+    // a colleague with a link made at the desk, in a browser of their own
+    const panel = tm("list-panes", "-s", "-t", "deck", "-F", "#{@adeck_role} #{pane_id}").match(/sidebar (%\d+)/)[1];
+    const press = (...k) => tm("send-keys", "-t", panel, ...k);
+    press("Escape"); press("/"); press("-l", "login"); press("Enter"); press("S"); press("w");
+    const shared = await until(() => { try { const b = tm("show-buffer").trim(); return /#s=/.test(b) && b; } catch (e) { return ""; } });
+    check(who, "the desk shows a link to share", shared && await until(() => deskScreen().includes("Share, to watch only")), deskScreen());
+    const ctx2 = await browser.newContext({...options, ignoreHTTPSErrors: true}), mate = await ctx2.newPage();
+    mate.on("pageerror", e => errors.push("guest: " + e));
+    mate.on("console", m => { if (m.type() === "error" && !/401|404|DISCONNECTED/.test(m.text())) errors.push("guest: " + m.text()); });
+    await mate.goto(shared);
+    const seen = () => mate.locator("#rows").innerText();
+    check(who, "guest: the link shows the session", await until(async () => (await seen()).includes("hello from the phone")), await mate.locator("body").innerText());
+    check(who, "guest: no list, no keys, no field", !await mate.locator("#list").isVisible() && !await mate.locator("#keys").isVisible()
+      && !await mate.locator("#say").isVisible() && !await mate.locator("#fit").isVisible() && !await mate.locator("#back").isVisible());
+    check(who, "guest: it says so", /Fix the login bug/.test(await mate.innerText("#label")) && await mate.innerText("#watching") === "watching");
+    check(who, "guest: the text has the width of the page", await mate.evaluate(() => { const r = term.getBoundingClientRect(); return r.left === 0 && Math.round(r.width) === innerWidth; }));
+    check(who, "the desk sees who watches", await until(() => deskScreen().includes("[shared, 1 watching]"), 6000), deskScreen());
+    press("q"); await sleep(300);
+    const win = tm("list-panes", "-s", "-t", "deck", "-F", "#{pane_id} #{@adeck_key}").match(/(%\d+) claude:/)[1];
+    tm("send-keys", "-t", win, "-l", "news for the team"); tm("send-keys", "-t", win, "Enter");
+    check(who, "guest: what happens shows at once", await until(async () => (await seen()).includes("news for the team")), await seen());
+    await mate.keyboard.type("intruder"); await mate.locator("#rows").click(); await mate.keyboard.press("Enter");
+    await mate.evaluate(() => send({text: "intruder"}));
+    await sleep(500);
+    check(who, "guest: typing does nothing", !(await seen()).includes("intruder"));
+    if (shots) await mate.screenshot({path: path.join(shots, `${who}-guest.png`)});
+    await mate.reload();
+    check(who, "guest: reloading keeps it", await until(async () => (await seen()).includes("news for the team")));
+    press("-l", ":unshare"); press("Enter");
+    check(who, "guest: taken back, it says so and shows nothing", await until(() => mate.locator("#waiting", {hasText: "no longer shared"}).isVisible())
+      && !await mate.locator("#term").isVisible(), await mate.locator("body").innerText());
+    await mate.reload();
+    check(who, "guest: and the link is dead", await until(() => mate.locator("#waiting", {hasText: "does not work any more"}).isVisible()));
+
+    press("-l", "S"); press("-l", "t");
+    const writable = await until(() => { const b = tm("show-buffer").trim(); return b !== shared && b; });
+    check(who, "the desk warns about a link to type with", await until(() => /Share, for typing[^]*run commands as you/.test(deskScreen().replace(/│.*/g, "").replace(/\s+/g, " "))), deskScreen());
+    press("q");
+    await mate.goto("about:blank"); await mate.goto(writable);
+    check(who, "guest who may type: the field and the keys are there", await until(() => mate.locator("#say").isVisible()) && await mate.locator("#keys").isVisible()
+      && !await mate.locator("#list").isVisible() && !await mate.locator("#fit").isVisible() && await mate.innerText("#watching") === "you can type");
+    await until(async () => (await seen()).includes("news for the team"));
+    if (await mate.getAttribute("#live", "aria-pressed") === "true") await mate.locator("#live").click();
+    await mate.fill("#text", "a friend writes"); await mate.locator("#send").click();
+    check(who, "and it arrives, at the desk too", await until(async () => (await seen()).split("a friend writes").length === 3) && await until(() => deskScreen().includes("a friend writes")), await seen());
+    await mate.locator("#live").click(); await mate.locator("#text").pressSequentially("live too", {delay: 20}); await mate.locator("[data-key=Enter]").click();
+    check(who, "live as well", await until(async () => (await seen()).split("live too").length === 3), await seen());
+    if (shots) await mate.screenshot({path: path.join(shots, `${who}-writer.png`)});
+    press("-l", ":unshare"); press("Enter");
+    check(who, "taken back: nothing to type with", await until(() => mate.locator("#waiting", {hasText: "no longer shared"}).isVisible()) && !await mate.locator("#say").isVisible());
+    await ctx2.close();
+    press("Escape");
 
     page.on("dialog", d => d.accept());
     await tap("#more");

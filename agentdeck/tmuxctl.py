@@ -19,7 +19,7 @@ PKG_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIDEBAR_WIDTH = int(os.environ.get("AGENTDECK_SIDEBAR", "40"))
 LAYOUTS = (1, 2, 3, 4)
 
-Pane = namedtuple("Pane", "id window role slot key label active index main_window layout cwd hidden remote show_web")
+Pane = namedtuple("Pane", "id window role slot key label active index main_window layout cwd hidden remote show_web shared")
 
 
 def tmux(*args):
@@ -53,7 +53,7 @@ def idle_cmd():
 _FMT = "\t".join("#{%s}" % f for f in (
     "pane_id", "window_id", "@adeck_role", "@adeck_slot", "@adeck_key", "@adeck_label",
     "pane_active", "pane_index", "@adeck_layout", "@adeck_cwd", "@adeck_hidden",
-    "@adeck_remote", "@adeck_web_show"))
+    "@adeck_remote", "@adeck_web_show", "@adeck_shared"))
 
 
 def panes():
@@ -62,11 +62,11 @@ def panes():
     main = next((r[1] for r in rows if r[2] == "sidebar"), "")
     out = []
     for r in rows:
-        if len(r) < 13:
+        if len(r) < 14:
             continue
         out.append(Pane(r[0], r[1], r[2], int(r[3]) if r[3].isdigit() else 0, r[4], r[5],
                         r[6] == "1", int(r[7] or 0), main, int(r[8]) if r[8].isdigit() else 2, r[9],
-                        r[10] == "1" and bool(r[4]), r[11] if r[10] == "1" and r[4] else "", r[12]))
+                        r[10] == "1" and bool(r[4]), r[11] if r[10] == "1" and r[4] else "", r[12], r[13]))
     return out
 
 
@@ -286,9 +286,12 @@ def run_in_slot(pane_id, argv, cwd, key, label, focus=True):
     cmd = "PATH=%s:\"$PATH\" %s%s; exec %s" % (
         shlex.quote(exe_dir), agent_env(argv), " ".join(shlex.quote(a) for a in argv + agent_args(argv)),
         idle_cmd() + ' "$?"')
-    tmux("respawn-pane", "-k", "-t", pane_id, "-c", cwd, cmd)
-    tmux("clear-history", "-t", pane_id)        # the placeholder's redraws are not the agent's scrollback
-    for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", cwd)):
+    # In one go, or who watches a shared session would for a moment see the one that takes its window.
+    tmux_seq([("set-option", "-p", "-u", "-t", pane_id, "@adeck_key"),
+              ("respawn-pane", "-k", "-t", pane_id, "-c", cwd, cmd),
+              ("clear-history", "-t", pane_id),  # the placeholder's redraws are not the agent's scrollback
+              ("set-option", "-p", "-t", pane_id, "@adeck_key", key)])
+    for opt, val in (("@adeck_label", label), ("@adeck_cwd", cwd)):
         tmux("set-option", "-p", "-t", pane_id, opt, val)
     for opt in ("@adeck_hidden", "@adeck_quiet", "@adeck_remote"):
         tmux("set-option", "-p", "-u", "-t", pane_id, opt)

@@ -5,8 +5,9 @@ deck does, and it is no tmux client: it reads single panes (capture-pane) and ty
 (send-keys). Nothing on the deck's own screen changes its size, layout or focus because a browser
 looks at it - except a window that is asked to take the browser's size, see tmuxctl.fit_slot.
 
-Whoever gets in can run commands as you, so everything but the empty page wants the token of
-~/.config/agentdeck/web-token, and only private addresses are answered at all. Other devices get
+Whoever gets in can run commands as you, so everything but the empty page wants the key, the token of
+~/.config/agentdeck/web-token, and only private addresses are answered at all. The link of a shared
+session (shares.py) lets its reader watch that session, or type in it too, and do nothing else. Other devices get
 https (webtls.py makes the certificate); plain http on the same port only sends them there. From
 this computer itself plain http is served too: for a browser here, ssh and `tailscale serve`.
 """
@@ -27,6 +28,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from . import shares
 from . import sources as src
 from . import tmuxctl as t
 from . import watch
@@ -47,7 +49,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self';
 HISTORY = 1000          # lines of scrollback a browser gets when it opens a window
 LAPSE = 20              # seconds without a viewer after which a fitted window goes back to the deck
 MAX_BODY = 1 << 20
-MAX_STREAMS = 32
+MAX_STREAMS = 32        # for those with the key, and as many again for those with a link
 
 
 # ---------------------------------------------------------------- start, stop, address
@@ -61,8 +63,12 @@ def token(make=True):
             return tok
     except OSError:
         pass
-    if not make:
-        return ""
+    return new_token() if make else ""
+
+
+def new_token():
+    """A new key: the old one and every browser signed in with it are out at once."""
+    path = os.path.join(src.config_dir(), "web-token")
     tok = secrets.token_urlsafe(16)
     tmp = "%s.%d" % (path, os.getpid())
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
@@ -107,6 +113,8 @@ def stop():
     for p in t.panes():
         if p.remote:
             t.unfit_slot(p.id)
+        if p.shared:
+            t.tmux("set-option", "-p", "-u", "-t", p.id, "@adeck_shared")
     t.tmux("kill-session", "-t", "=" + SESSION)
     t.tmux("set-option", "-gu", "@adeck_web")
 
@@ -154,8 +162,9 @@ def tailscale_url(port):
     return ""
 
 
-def urls():
-    """Addresses to open, best first; the token is behind the #, which browsers never send or log."""
+def urls(share=""):
+    """Addresses to open, best first; the token is behind the #, which browsers never send or log.
+    With the token of a shared session: the addresses to watch that one."""
     at = running()
     if not at:
         return []
@@ -164,7 +173,7 @@ def urls():
     base += [u for u in [tailscale_url(port)] if u and u not in base]
     base += ["%s://%s:%s" % ("http" if local(a) else "https", a, port)
              for a in (addresses()[:3] if host == "0.0.0.0" else [host])]
-    return ["%s/#t=%s" % (b, token()) for b in base]
+    return ["%s/#%s" % (b, "s=" + share if share else "t=" + token()) for b in base]
 
 
 # ---------------------------------------------------------------- QR code
@@ -354,9 +363,11 @@ def capture(pane_id, back):
 
 
 class View:
-    """What one browser has of one pane, and what it needs to have to catch up."""
+    """What one browser has of one pane, and what it needs to have to catch up. With a key: as long as
+    the pane belongs to that session, for somebody who has its link."""
 
-    def __init__(self, pane_id):
+    def __init__(self, pane_id, key="", write=True):
+        self.key, self.write = key, write
         self.pane, self.lines, self.start, self.meta, self.cache = pane_id, None, 0, None, {}
 
     def look(self):
@@ -364,7 +375,7 @@ class View:
         back = 0 if self.lines is None else self.back
         for _ in range(3):
             got = capture(self.pane, back)
-            if not got:
+            if not got or self.key and got[0]["@adeck_key"] != self.key:
                 return False
             hist = int(got[0]["history_size"])
             # scrollback only grows, until tmux drops the oldest or the program clears it
@@ -394,6 +405,8 @@ class View:
                 "fit": bool(m["@adeck_remote"]) and m["@adeck_hidden"] == "1",
                 "label": m["@adeck_label"] or ("Left panel" if m["@adeck_role"] else "empty"),
                 "panel": m["@adeck_role"] == "sidebar", "open": bool(m["@adeck_key"] or m["@adeck_role"])}
+        if self.key:
+            meta.update(slot=0, hidden=False, fit=False, mouse=meta["mouse"] and self.write)
         msg = {"meta": meta}
         old = self.lines
         if old is None:
@@ -419,9 +432,12 @@ _KEY = re.compile(r"(?:[CMS]-){0,2}(?:[a-z0-9]|Up|Down|Left|Right|Home|End|PPage
 _type_lock = threading.Lock()
 
 
-def type_into(pane_id, items):
-    """Text, keys and mouse events, in order, as if they were typed in that window."""
+def type_into(pane_id, items, key=""):
+    """Text, keys and mouse events, in order, as if they were typed in that window. With a key: only
+    if the window still is that session's."""
     with _type_lock:
+        if key and t.tmux("display-message", "-p", "-t", pane_id, "#{@adeck_key}") != key:
+            raise Refused("that window is gone")
         scrolled, mouse, sgr = (t.tmux("display-message", "-p", "-t", pane_id, "#{pane_in_mode} #{mouse_any_flag} "
                                        "#{mouse_sgr_flag}").split() + ["0"] * 3)[:3]
         if scrolled == "1":                         # somebody at the desk looks at its scrollback
@@ -461,6 +477,7 @@ class Deck:
         self.cond = threading.Condition()
         self.poked = 0.0                    # when something was typed: look again at once
         self.viewers = {}                   # pane id -> number of open streams
+        self.guests = {}                    # the same, of those who watch a shared session
         self.fits = {}                      # fitted pane id -> last time somebody looked at it
         self.lapsed = set()                 # fits that ended because nobody looked: the page asks again
         self.shots = {}                     # pane id -> (fingerprint of the screen, since when)
@@ -479,6 +496,29 @@ class Deck:
             if self.poked <= seen:
                 self.cond.wait(secs)
             return self.poked
+
+    def watch_shared(self, pane_id, step):
+        with self.cond:
+            if step > 0 and sum(self.guests.values()) >= MAX_STREAMS:
+                return False
+            self.guests[pane_id] = self.guests.get(pane_id, 0) + step
+            if not self.guests[pane_id]:
+                del self.guests[pane_id]
+            return True
+
+    def tend_shares(self):
+        """Say on the title line of a window that it is shared, and how many look at it."""
+        keys = {}
+        for s in shares.load():
+            keys[s["key"]] = keys.get(s["key"]) or bool(s.get("write"))
+        for p in t.panes():
+            n = self.guests.get(p.id, 0)
+            want = ""
+            if p.slot and p.key in keys:
+                want = "shared" + " for typing" * keys[p.key] + (", %d watching" % n if n else "")
+            if p.shared != want:
+                t.tmux("set-option", "-p", *([] if want else ["-u"]) + ["-t", p.id, "@adeck_shared"]
+                       + ([want] if want else []))
 
     def watch(self, pane_id, step):
         with self.cond:
@@ -532,7 +572,7 @@ class Deck:
                 bits = p.key.split(":")
                 out.append({"id": p.id, "slot": p.slot, "label": p.label, "agent": bits[bits[0] == "new"],
                             "key": p.key, "cwd": short_path(p.cwd), "where": "remote" if p.remote else "hidden"
-                            if p.window != p.main_window else "", "quiet": int(now - self.shots[p.id][1])
+                            if p.window != p.main_window else "", "shared": p.shared, "quiet": int(now - self.shots[p.id][1])
                             if self.shots[p.id][1] else -1})
         self.shots = {k: v for k, v in self.shots.items() if k in {p.id for p in ps}}
         sb = t.sidebar(ps)
@@ -680,12 +720,26 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(302, b"", "text/plain", Location="https://%s/" % host, Connection="close")
         return True
 
-    def signed_in(self):
+    def cookie(self, name):
         for part in (self.headers.get("Cookie") or "").split(";"):
             k, _eq, v = part.strip().partition("=")
-            if k == "agentdeck" and hmac.compare_digest(v.encode(), self.server.pass_.encode()):
-                return True
-        return False
+            if k == name:
+                return v
+        return ""
+
+    def set_cookie(self, name, value):
+        return {"Set_Cookie": "%s=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict%s" % (
+            name, value, "; Secure" if isinstance(self.connection, ssl.SSLSocket) else "")}
+
+    def signed_in(self):
+        """With the key as it is now: the file is read every time."""
+        key = token(make=False)
+        return bool(key) and hmac.compare_digest(self.cookie("agentdeck").encode(), pass_for(key).encode())
+
+    def shared(self, ident):
+        """The shared session of that name, if this browser has come by its link and it still holds."""
+        s = shares.find(self.cookie("agentdeck-" + ident)) if re.match(r"[0-9a-f]{12}$", ident) else None
+        return s if s and shares.ident(s["token"]) == ident else None
 
     def do_GET(self):
         if self.elsewhere():
@@ -701,10 +755,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(200, f.read(), kind)
         if not url.path.startswith("/api/"):
             return self.answer(404, {"error": "not found"})
-        if not self.signed_in():
-            return self.answer(401, {"error": "sign in"})
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         deck = self.server.deck
+        if "share" in q:                    # only these two: whoever has just a link gets no further
+            s = self.shared(q["share"])
+            if not s:
+                return self.answer(401, {"error": "this link does not work any more"})
+            p = next((p for p in t.panes() if p.slot and p.key == s["key"]), None)
+            if url.path == "/api/shared":
+                return self.answer(200, {"open": bool(p), "label": p.label if p else s["label"],
+                                         "write": bool(s.get("write"))})
+            if url.path == "/api/stream":
+                return self.stream(p.id if p else "", s["token"])
+            return self.answer(404, {"error": "not found"})
+        if not self.signed_in():
+            return self.answer(401, {"error": "sign in"})
         if url.path == "/api/state":
             return self.answer(200, deck.state())
         if url.path == "/api/sessions":
@@ -721,28 +786,46 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = -1
-        login = self.path == "/api/login"
-        if not 0 <= n <= (1000 if login else MAX_BODY) or not login and not self.signed_in() \
-                or (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+        url = urlsplit(self.path)
+        login, q, s = url.path == "/api/login", parse_qs(url.query), None
+        if "share" in q:                    # a link to type with is good for that, in its own window
+            s = self.shared(q["share"][0])
+            may = bool(s and s.get("write") and url.path == "/api/type")
+        else:
+            may = login or self.signed_in()
+        if not may or not 0 <= n <= (1000 if login else MAX_BODY) or (self.headers.get("Content-Type") or "").split(
+                ";")[0].strip() != "application/json":
             self.close_connection = True    # the body was not read: nothing after it can be understood
-            return self.answer(401 if not login and not self.signed_in() else 400, {"error": "sign in"
-                               if not login and not self.signed_in() else "bad request"}, Connection="close")
+            return self.answer(400 if may else 401, {"error": "bad request" if may else "sign in"}, Connection="close")
         try:
             d = json.loads(self.rfile.read(n) or b"{}")
             if not isinstance(d, dict):
                 raise ValueError
         except ValueError:
             return self.answer(400, {"error": "bad request"})
-        if login:
-            if not hmac.compare_digest(str(d.get("token", "")).strip().encode(), self.server.token.encode()):
+        if login and "share" in d:
+            s = shares.find(str(d["share"]))
+            if not s:                       # (slow for who guesses)
                 time.sleep(1)
-                return self.answer(401, {"error": "wrong token"})
+                return self.answer(401, {"error": "this link does not work any more"})
+            ident = shares.ident(s["token"])
+            return self.answer(200, {"share": ident}, **self.set_cookie("agentdeck-" + ident, s["token"]))
+        if login:
+            key = token(make=False)
+            if not key or not hmac.compare_digest(str(d.get("token", "")).strip().encode(), key.encode()):
+                time.sleep(1)
+                return self.answer(401, {"error": "wrong key"})
             t.tmux("set-option", "-g", "@adeck_web_show", "0")
-            return self.answer(200, {}, Set_Cookie="agentdeck=%s; Path=/; Max-Age=31536000; HttpOnly; "
-                               "SameSite=Strict%s" % (self.server.pass_, "; Secure" if isinstance(
-                                   self.connection, ssl.SSLSocket) else ""))
+            return self.answer(200, {}, **self.set_cookie("agentdeck", pass_for(key)))
         try:
-            self.answer(200, self.act(self.path, d) or {})
+            if s:
+                p = next((p for p in t.panes() if p.slot and p.key == s["key"]), None)
+                if not p:
+                    raise Refused("that window is gone")
+                type_into(p.id, d["items"], s["key"])
+                self.answer(200, {})
+            else:
+                self.answer(200, self.act(url.path, d) or {})
         except Refused as e:
             self.answer(409, {"error": str(e)})
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -779,12 +862,15 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise Refused("not found")
 
-    def stream(self, pane_id):
-        """Server-sent events: what the pane shows, then what changes of it."""
+    def stream(self, pane_id, share=""):
+        """Server-sent events: what the pane shows, then what changes of it. With the token of a shared
+        session: as long as it is shared, and the pane is its window."""
         deck = self.server.deck
+        s = (shares.find(share) or {"key": "-"}) if share else {"key": "", "write": True}
+        watch_ = deck.watch_shared if share else deck.watch
         if not re.match(r"%\d+$", pane_id) or not any(p.id == pane_id for p in t.panes()):
             return self.answer(404, {"error": "that window is gone"})
-        if not deck.watch(pane_id, 1):
+        if not watch_(pane_id, 1):
             return self.answer(503, {"error": "too many viewers"})
         self.close_connection = True
         try:
@@ -796,8 +882,11 @@ class Handler(BaseHTTPRequestHandler):
                          ("X-Accel-Buffering", "no"), ("Connection", "close")):
                 self.send_header(k, v)
             self.end_headers()
-            view, moved, said, seen = View(pane_id), time.time(), 0.0, deck.poked
+            view, moved, said, seen = View(pane_id, s["key"], bool(s.get("write"))), time.time(), 0.0, deck.poked
             while True:
+                if not (shares.find(share) if share else self.signed_in()):
+                    self.event({}, "out")       # the link was taken back, or there is a new key
+                    return
                 msg = view.look()
                 now = time.time()
                 if msg is False:
@@ -816,11 +905,16 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
         finally:
-            deck.watch(pane_id, -1)
+            watch_(pane_id, -1)
 
     def event(self, data, kind="message"):
         self.wfile.write(("event: %s\ndata: %s\n\n" % (kind, json.dumps(data, separators=(",", ":")))).encode())
         self.wfile.flush()
+
+
+def pass_for(key):
+    """What the cookie holds instead of the key itself."""
+    return hmac.new(key.encode(), b"agentdeck web cookie", hashlib.sha256).hexdigest()
 
 
 def renew(srv, host):
@@ -841,8 +935,8 @@ def main(host, port):
         time.sleep(1)
         return
     stamp = code_stamp()
-    srv.deck, srv.token = Deck(), token()
-    srv.pass_ = hmac.new(srv.token.encode(), b"agentdeck web cookie", hashlib.sha256).hexdigest()
+    srv.deck = Deck()
+    token()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     t.tmux("set-option", "-g", "@adeck_web", "%s:%s" % (host, port))
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -851,6 +945,7 @@ def main(host, port):
         time.sleep(2)
         ticks += 1
         srv.deck.tend_fits()
+        srv.deck.tend_shares()
         if srv.tls and ticks % 15 == 0:     # another network, or the certificate is about to run out
             try:
                 renew(srv, host)

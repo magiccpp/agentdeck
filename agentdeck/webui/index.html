@@ -15,8 +15,8 @@
 <body>
 <form id="login" hidden>
   <h1>AgentDeck</h1>
-  <p>Scan the code that <code>:web</code> shows in the left panel of the deck, or paste the address or its token here.</p>
-  <input id="token" type="password" autocomplete="current-password" aria-label="Token" placeholder="Token">
+  <p>Only who has the key gets in. <code>:web</code> in the left panel of the deck shows it: scan the code there, or type the key here.</p>
+  <input id="token" type="password" autocomplete="current-password" aria-label="Key" placeholder="Key" autocapitalize="off" autocorrect="off">
   <button class="main">Sign in</button>
 </form>
 
@@ -37,7 +37,7 @@
   <main id="view">
     <header>
       <button id="back" aria-label="Back to the list">‹</button>
-      <span id="label"></span>
+      <span id="label"></span><span id="watching" hidden></span>
       <button id="fit" aria-pressed="false">Fit</button>
       <button id="more" aria-label="More" aria-haspopup="true">⋯</button>
     </header>
@@ -61,6 +61,7 @@
       <button id="mic" type="button" aria-label="Speak" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <button id="send" class="main" aria-label="Send">Send</button>
     </form>
+    <p id="waiting" role="status" hidden></p>
     <p id="nothing">Pick a window or a session.</p>
   </main>
 </div>

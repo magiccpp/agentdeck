@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import termios
+import time
 import tty
 
 from .tmuxctl import pycmd, tmux
@@ -65,7 +66,7 @@ def main():
         if ch in (b"\r", b"\n"):
             sys.stdout.write("\033[?1049l\033[2J\033[H\033[?25h")
             sys.stdout.flush()
-            set_opts("shell:%s" % PANE, "shell")
+            set_opts("shell:%d" % (time.time() * 1000), "shell")
             subprocess.call([os.environ.get("SHELL", "/bin/bash")])
             set_opts()
             shrink()

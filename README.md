@@ -106,9 +106,26 @@ trusts the page with the microphone. The certificate authority is limited to pri
 this computer's name and lives in `~/.config/agentdeck/web-tls`; keep that folder to yourself. The
 server's own certificate is renewed by itself, also when the computer's address changes.
 
-**Who can get in.** Whoever has the address with its token can run commands as you. The token is in
-`~/.config/agentdeck/web-token` (readable by you only; delete the file and start the server again
-for a new one, which signs every browser out). Only private addresses are answered.
+**Who can get in.** Only who has the key; everybody else sees a page that asks for it. `:web` shows
+it, by itself and inside the address and the QR code. Whoever has it can run commands as you, so keep
+it to yourself. `:web newkey` makes a new one: every browser signed in with the old one is out at
+once. It is kept in `~/.config/agentdeck/web-token`, readable by you only. Only private addresses are
+answered.
+
+**Share a session with your team.** `S` on a session in the left panel makes a link for that one
+session, shows it (with a QR code) and copies it. It asks which kind:
+
+- `w` **watch only**: the others see the window as it is, live, with its scrollback, and cannot type.
+- `t` **may type**: they can also type in that window. An agent or a shell runs what it is told, so
+  this is as good as running commands as you; give it only to people you trust with that.
+
+Neither link shows the list, another session or the left panel, and neither is the key. A shared session has a
+`⇆` in the list (`✎`: others may type), and its title line says how many are watching. The link
+goes with the session: closed, it says so, and opened again it is back. It works until you take it
+back: `x` where it is shown, `:unshare`, or `:unshare all`; who is watching is out at once. Sharing
+starts the web server if it does not run. The others have to reach this computer: the same network,
+VPN or Tailscale. Unless you use `tailscale serve` or a proxy of your own, their browser warns about
+the certificate the first time (see above).
 
 **From outside your home**, use [Tailscale](https://tailscale.com) on both devices. This computer's
 `100.x` address works as it is. Or run `tailscale serve --bg 8765`: that has a certificate every
@@ -174,6 +191,9 @@ Windows and leaving
 | `:hide 2` (`:hide` asks which) | take a window off the screen; what runs in it carries on – see `Alt-h` below |
 | `Ctrl-W c` or `:close 2` | close a window (stops what runs in it) |
 | `:web [[host:]port]`, `:web off` | control the deck from a phone's browser – see [above](#from-a-phone) |
+| `:web newkey` | a new key for the web page; every browser is signed out |
+| `S`, or `:share [2]`, `:share write [2]` | a link for others to one session (or window 2): to watch it, or to type in it too – see [above](#from-a-phone) |
+| `:unshare [2]`, `:unshare all` | take the links of a session, or all links, back |
 | `:autoclose 60`, `:autoclose off` | close agent windows that have been idle that many minutes (default 60) – see below |
 | `:q` or `ZZ` | detach; agents keep running |
 | `:qa!` | stop every agent and quit (`:qa` refuses while agents run) |
@@ -314,7 +334,7 @@ window: pane 0 is the curses history browser, the others are the agent windows.
 | `agentdeck/idle.py` | placeholder shown in an empty window |
 | `agentdeck/watch.py` | is a window idle: what its terminal shows, what its processes do |
 | `agentdeck/usage.py`, `agentdeck/statusline.py` | usage and limits of the running agents; the status line hook that collects Claude Code's |
-| `agentdeck/web.py`, `agentdeck/webtls.py`, `agentdeck/webui/` | the web server (`--web`, `:web`), its certificate, its page |
+| `agentdeck/web.py`, `agentdeck/webtls.py`, `agentdeck/shares.py`, `agentdeck/webui/` | the web server (`--web`, `:web`), its certificate, the links to shared sessions, its page |
 | `agentdeck/ctl.py` | called by tmux key bindings and resize hooks |
 
 Where the history comes from:
