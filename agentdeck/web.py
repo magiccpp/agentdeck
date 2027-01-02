@@ -808,8 +808,12 @@ class Handler(BaseHTTPRequestHandler):
             if not s:                       # (slow for who guesses)
                 time.sleep(1)
                 return self.answer(401, {"error": "this link does not work any more"})
-            ident = shares.ident(s["token"])
-            return self.answer(200, {"share": ident}, **self.set_cookie("agentdeck-" + ident, s["token"]))
+            ident, can = shares.ident(s["token"]), True
+            try:                            # opening the page opens the session; that it still looks for
+                self.server.deck.resume(s["key"])       # a window later does not: it may be closed for a reason
+            except Refused:
+                can = False                 # (why is not for a guest to know: it may name a folder)
+            return self.answer(200, {"share": ident, "can": can}, **self.set_cookie("agentdeck-" + ident, s["token"]))
         if login:
             key = token(make=False)
             if not key or not hmac.compare_digest(str(d.get("token", "")).strip().encode(), key.encode()):

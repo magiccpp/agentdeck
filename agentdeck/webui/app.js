@@ -301,17 +301,21 @@ $("menu").onclick = async e => {
 
 // ------------------------------------------------------------------ a shared session
 
-async function beGuest(token) {
+let link = "", can = true;                                      // can: be opened from here
+async function beGuest(token) {                                 // this opens the session, if it has no window
+  link = token; $("reopen").disabled = true;
   document.body.classList.add("guest", "watcher"); writes = false;
   $("login").hidden = true; $("app").hidden = false; $("app").classList.add("open"); $("watching").hidden = false;
-  try { guest = (await api("login", {share: token})).share; look(); }
+  try { const d = await api("login", {share: token}); guest = d.share; can = d.can; await look(); }
   catch (e) {
     wait(e.status === 401 ? "This link does not work any more. Ask for a new one." : "No connection to the deck.");
     if (e.status !== 401) setTimeout(() => beGuest(token), 4000);
   }
+  $("reopen").disabled = false;
 }
-function wait(why) {
-  pane = ""; meta = null; $("waiting").textContent = why; $("waiting").hidden = false;
+$("reopen").onclick = () => beGuest(link);
+function wait(why, button) {
+  pane = ""; meta = null; $("waiting").firstChild.textContent = why; $("waiting").hidden = false; $("reopen").hidden = !button;
   for (const id of ["term", "more", "offline", "down", "menu"]) $(id).hidden = true;
 }
 let looking;
@@ -325,7 +329,7 @@ async function look() {                                         // until the ses
     document.body.classList.toggle("watcher", !d.write || !d.open);       // no window: nothing to type into
     if (writes !== d.write) { writes = d.write; setLive(writes && desk); } else grow();
     if (d.open) { $("waiting").hidden = true; $("term").hidden = false; pane = "shared"; return connect(); }
-    wait("This session is not open at the moment. It shows here as soon as it is opened on the deck.");
+    wait(can ? "This session was closed." : "This session is not open, and can only be opened on the deck. Then it shows here.", can);
   } catch (e) {
     document.body.classList.add("watcher");
     wait(e.status === 401 ? "This session is no longer shared." : "No connection to the deck. Trying again…");

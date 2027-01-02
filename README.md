@@ -120,10 +120,11 @@ session, shows it (with a QR code) and copies it. A session that is not open get
   this is as good as running commands as you; give it only to people you trust with that.
 
 Neither link shows the list, another session or the left panel, and neither is the key. A shared session has a
-`⇆` in the list (`✎`: others may type), and its title line says how many are watching. The link
-goes with the session: closed, it says so, and opened again it is back. A shared
-session is not closed for being idle. It works until you take it
-back: `x` where it is shown, `:unshare`, or `:unshare all`; who is watching is out at once. Sharing
+`⇆` in the list (`✎`: others may type), and its title line says how many are watching. Whoever
+opens the link opens the session, if it has no window. If you close it while they look at it, the
+page says so and has a button to open it again. A shared session is not closed for being idle. The
+link works until you take it back: `x` where it is shown, `:unshare`, or `:unshare all`; who is
+watching is out at once. Sharing
 starts the web server if it does not run. The others have to reach this computer: the same network,
 VPN or Tailscale. Unless you use `tailscale serve` or a proxy of your own, their browser warns about
 the certificate the first time (see above).

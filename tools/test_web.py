@@ -324,6 +324,20 @@ def sharing(ck, key, pane, home, screen):
             time.sleep(0.1)
         return not window()
     check("a shared one is not closed for being idle", not idle())
+    st, d, r = http_("POST", "/api/login", {"share": web.shares.token(migr)})
+    gc, sid = (r.getheader("Set-Cookie") or "").split(";")[0], d["share"]
+    t.close_slot(window().id)
+    got = [http_("GET", "/api/shared?share=" + sid, cookie=gc)[1]["open"] for _ in range(3)]
+    check("closed at the desk, it stays closed while a page waits", got == [False] * 3 and not window(), got)
+    got = [http_("POST", "/api/login", {"share": "x" * 22})[0], http_("GET", "/api/stream?share=" + sid, cookie=gc)[0]]
+    check("nor does a wrong link open it", got == [401, 404] and not window(), got)
+    st, d = http_("POST", "/api/login", {"share": web.shares.token(migr)})[:2]
+    check("opening the link opens it", d == {"share": sid, "can": True} and window(), d)
+    check("the desk's focus stays", next(p for p in t.panes() if p.active and p.window == p.main_window).id == was)
+    http_("POST", "/api/login", {"share": web.shares.token(migr)})
+    check("once", sum(p.key == migr for p in t.panes()) == 1)
+    d = http_("POST", "/api/login", {"share": web.shares.add("shell:1", "shell")})[1]
+    check("a shell that is gone cannot be opened again", d["can"] is False, d)
     web.shares.remove()
     check("another is", idle())
     keys("/"), keys("C-u"), keys("-l", "login"), keys("Enter")

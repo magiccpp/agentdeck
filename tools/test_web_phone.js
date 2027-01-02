@@ -229,16 +229,20 @@ async function run(who, options, browser) {
     const fieldHigh = () => mate.evaluate(() => $("text").getBoundingClientRect().height > 30);
     check(who, "and the field is as high as a line", await fieldHigh());
     press("-l", ":close 1"); press("Enter");
-    check(who, "closed: it says so, and there is nothing to type with", await until(() => mate.locator("#waiting", {hasText: "not open"}).isVisible())
+    check(who, "closed: it says so, and there is nothing to type with", await until(() => mate.locator("#waiting", {hasText: "was closed"}).isVisible())
       && !await mate.locator("#keys").isVisible() && !await mate.locator("#say").isVisible());
-    await mate.reload(); await until(() => mate.locator("#waiting", {hasText: "not open"}).isVisible());
-    check(who, "and no other button either", await mate.locator("button:visible").count() === 0);
-    await until(() => mate.locator("#waiting", {hasText: "not open"}).isVisible());
+    await sleep(4000);
+    check(who, "it stays closed, with one button", !sizes().includes("claude:") && (await mate.locator("button:visible").allInnerTexts()).join() === "Open it");
     if (shots) await mate.screenshot({path: path.join(shots, `${who}-closed.png`)});
-    press("-l", "S"); press("-l", "t"); await sleep(1500); press("q");
-    check(who, "sharing it again opens it, and the same link shows it", await until(async () => await mate.locator("#rows").isVisible() && (await seen()).includes("fake claude --resume")), await mate.locator("body").innerText() + deskScreen() + sizes());
+    await mate.locator("#reopen").click();
+    check(who, "the button opens it again", await until(async () => await mate.locator("#rows").isVisible() && (await seen()).includes("fake claude --resume")), await mate.locator("body").innerText() + deskScreen() + sizes());
     check(who, "with a field of the right height", await mate.locator("#keys").isVisible() && await fieldHigh());
     if (shots) await mate.screenshot({path: path.join(shots, `${who}-opened.png`)});
+    press("-l", ":close " + tm("list-panes", "-s", "-t", "deck", "-F", "#{@adeck_key} #{@adeck_slot}").match(/^claude:\S+ (\d)/m)[1]); press("Enter");
+    check(who, "closed once more", await until(() => mate.locator("#reopen").isVisible()) && !sizes().includes("claude:"), sizes());
+    await mate.goto("about:blank"); await mate.goto(writable);
+    check(who, "opening the link opens the session", await until(async () => await mate.locator("#rows").isVisible() && (await seen()).includes("fake claude --resume"))
+      && await mate.locator("#keys").isVisible() && await until(() => deskScreen().includes("claude: Fix the login bug")), deskScreen());
     if (await mate.getAttribute("#live", "aria-pressed") === "true") await mate.locator("#live").click();
     await mate.fill("#text", "a friend writes"); await mate.locator("#send").click();
     check(who, "and it arrives, at the desk too", await until(async () => (await seen()).split("a friend writes").length === 3) && await until(() => deskScreen().includes("a friend writes")), await seen());
