@@ -124,9 +124,10 @@ def local(host):
 
 
 def fingerprint():
-    """Of the certificate a phone may install; '' if the server is for this computer only."""
+    """Of the certificate a phone may install; '' if there is none to install: the server is for this
+    computer only, or has the user's own certificate."""
     try:
-        return "" if local(running()) else webtls.fingerprint()
+        return "" if local(running()) or webtls.own() else webtls.fingerprint()
     except (OSError, ValueError):
         return ""
 
@@ -171,8 +172,9 @@ def urls(share=""):
     host, port = at.rsplit(":", 1)
     base = [os.environ["AGENTDECK_WEB_URL"].rstrip("/")] if os.environ.get("AGENTDECK_WEB_URL") else []
     base += [u for u in [tailscale_url(port)] if u and u not in base]
+    name = "" if local(host) else webtls.own_name()     # an own certificate is good for its name only
     base += ["%s://%s:%s" % ("http" if local(a) else "https", a, port)
-             for a in (addresses()[:3] if host == "0.0.0.0" else [host])]
+             for a in ([name] if name else addresses()[:3] if host == "0.0.0.0" else [host])]
     return ["%s/#%s" % (b, "s=" + share if share else "t=" + token()) for b in base]
 
 
@@ -576,7 +578,7 @@ class Deck:
                             if self.shots[p.id][1] else -1})
         self.shots = {k: v for k, v in self.shots.items() if k in {p.id for p in ps}}
         sb = t.sidebar(ps)
-        return {"windows": out, "panel": sb.id if sb and not t.side_hidden() else "",
+        return {"windows": out, "panel": sb.id if sb and not t.side_hidden() else "", "ca": not webtls.own(),
                 "agents": [{"id": a, "name": src.AGENTS[a]["name"], "chat": bool(src.AGENTS[a].get("chat"))}
                            for a in src.ORDER if src.find_bin(a)], "host": socket.gethostname()}
 
@@ -745,6 +747,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.elsewhere():
             return
         url = urlsplit(self.path)
+        if url.path in ("/cert", "/ca.crt") and webtls.own():       # nothing of ours to install
+            return self.answer(404, {"error": "not found"})
         if url.path == "/ca.crt" and self.server.tls:
             with open(webtls.ca_file(), "rb") as f:
                 return self.answer(200, f.read(), "application/x-x509-ca-cert",

@@ -166,6 +166,11 @@ def tls(ck):
     got = run("verify", "-CAfile", "ca.crt", "x.crt")
     check("the authority cannot vouch for a public site", got.returncode != 0 and "permitted subtree" in got.stdout + got.stderr, got)
     check("while its own server passes", run("verify", "-CAfile", "ca.crt", "server.crt").returncode == 0)
+    run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=x", "-addext", "subjectAltName=DNS:deck.example.com",
+        "-keyout", "own.key", "-out", "own.crt")
+    check("the user's own certificate is used, under its name",
+          web.webtls.ensure([]) == (d + "own.crt", d + "own.key") and web.webtls.own_name() == "deck.example.com")
+    os.remove(d + "own.crt"), os.remove(d + "own.key")
 
     # another device: this computer seen through its network address
     addr = next((a for a in web.addresses() if not web.local(a)), "")

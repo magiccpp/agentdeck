@@ -76,8 +76,31 @@ def _make_ca(d):
     os.replace(crt + ".new", crt)
 
 
+def own():
+    """(certificate file, key file) the user brought along, e.g. from a company's authority: own.crt
+    (with its intermediates) and own.key in the folder, or links to them. None if there is neither."""
+    pair = tuple(os.path.join(folder(), n) for n in ("own.crt", "own.key"))
+    return pair if any(os.path.lexists(p) for p in pair) else None
+
+
+def own_name():
+    """The first host name in the user's own certificate, or ''."""
+    pair = own()
+    if not pair:
+        return ""
+    try:
+        r = subprocess.run(["openssl", "x509", "-in", pair[0], "-noout", "-ext", "subjectAltName"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return next(iter(re.findall(r"DNS:([\w.-]+)", r.stdout)), "")
+
+
 def ensure(addresses):
-    """(certificate file, key file) for these IPv4 addresses. Raises OSError if that cannot be done."""
+    """(certificate file, key file) for these IPv4 addresses, or the user's own. Raises OSError if that
+    cannot be done."""
+    if own():
+        return own()
     if not shutil.which("openssl"):
         raise OSError("https needs openssl (sudo apt install openssl)")
     d = folder()

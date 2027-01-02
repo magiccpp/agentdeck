@@ -458,7 +458,7 @@ function join(a, b) {
   return !a || !b || /\s$/.test(a) || CJK.test(a.slice(-1)) || CJK.test(b[0]) || /^[.,!?;:]/.test(b) ? a + b : a + " " + b;
 }
 function noVoice(why) {
-  $("why").textContent = why; $("how").hidden = location.protocol !== "https:";
+  $("why").textContent = why; $("how").hidden = location.protocol !== "https:" || deck.ca === false;
   if (!$("voicebox").open) $("voicebox").showModal();
 }
 const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -580,7 +580,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { wa
 
 async function begin() {
   await loadState();
-  $("app").hidden = false; $("trust").hidden = location.protocol !== "https:"; drawFilter(); route();
+  $("app").hidden = false; $("trust").hidden = location.protocol !== "https:" || deck.ca === false; drawFilter(); route();
   loadSessions().catch(oops);
 }
 const t = location.hash.match(/^#t=/) && tokenIn(location.hash), s = location.hash.match(/^#s=([\w-]+)/);
