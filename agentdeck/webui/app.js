@@ -323,7 +323,7 @@ async function look() {                                         // until the ses
   clearTimeout(looking);
   try {
     const d = await api("shared?share=" + guest);
-    $("label").textContent = d.label; document.title = d.label + " · AgentDeck";
+    deck.ca = d.ca; $("label").textContent = d.label; document.title = d.label + " · AgentDeck";
     $("watching").textContent = d.write ? "you can type" : "watching";
     document.body.classList.toggle("writer", d.write);
     document.body.classList.toggle("watcher", !d.write || !d.open);       // no window: nothing to type into

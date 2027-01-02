@@ -109,8 +109,8 @@ server's own certificate is renewed by itself, also when the computer's address 
 **Your own certificate** (from a company authority, say): put it, followed by its intermediates, at
 `~/.config/agentdeck/web-tls/own.crt` and its key at `own.key` next to it (a link will do). The
 server uses these instead of its own, `:web` shows the certificate's host name in the address, and
-there is nothing to install on the phone if it already trusts that authority. A renewed file is picked
-up by itself.
+there is nothing to install on the phone if it already trusts that authority. The key must not have a
+passphrase. Renewed files are picked up by themselves, within half a minute.
 
 **Who can get in.** Only who has the key; everybody else sees a page that asks for it. `:web` shows
 it, by itself and inside the address and the QR code. Whoever has it can run commands as you, so keep

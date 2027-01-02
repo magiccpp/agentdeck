@@ -170,6 +170,29 @@ def tls(ck):
         "-keyout", "own.key", "-out", "own.crt")
     check("the user's own certificate is used, under its name",
           web.webtls.ensure([]) == (d + "own.crt", d + "own.key") and web.webtls.own_name() == "deck.example.com")
+    class srv:
+        tls = None
+    web.renew(srv, "0.0.0.0")
+    was = srv.tls
+    def fails():
+        try:
+            web.renew(srv, "0.0.0.0")
+        except OSError as e:
+            return str(e)
+        return "no error"
+    run("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", "other.key")
+    run("rsa", "-aes256", "-passout", "pass:secret", "-in", "own.key", "-out", "locked.key")
+    os.rename(d + "own.key", d + "k")
+    why = [fails()]
+    for bad in ("other.key", "locked.key"):
+        shutil.copy(d + bad, d + "own.key")
+        why.append(fails())
+    check("a key that is missing, another's or locked is told, and the old pair stays", was and srv.tls is was and [
+        w in y for w, y in zip(("there is no " + d + "own.key", "does not belong", "passphrase"), why)] == [True] * 3, why)
+    run("req", "-x509", "-key", "k", "-subj", "/CN=x", "-addext", "subjectAltName=DNS:*.example.com", "-out", "own.crt")
+    check("a wildcard: this computer's name in it", web.webtls.own_name() == web.webtls.host_name() + ".example.com", web.webtls.own_name())
+    until(lambda: http_("GET", "/cert")[0] == 404)
+    check("nothing to install then", [http_("GET", p)[0] for p in ("/cert", "/ca.crt")] == [404, 404])
     os.remove(d + "own.crt"), os.remove(d + "own.key")
 
     # another device: this computer seen through its network address
@@ -218,7 +241,7 @@ def sharing(ck, key, pane, home, screen):
     gc, sid = (r.getheader("Set-Cookie") or "").split(";")[0], d.get("share", "")
     check("the link lets a guest in", st == 200 and sid and tok not in sid and "HttpOnly" in r.getheader("Set-Cookie"), d)
     got = http_("GET", "/api/shared?share=" + sid, cookie=gc)[1]
-    check("who is told the title and no more", got == {"open": True, "label": "claude: Fix the login bug", "write": False}, got)
+    check("who is told the title and no more", got == {"open": True, "label": "claude: Fix the login bug", "write": False, "ca": True}, got)
     s = Stream("", gc, sid)
     check("and sees the window", s.until(lambda s: "fake claude --resume" in s.text()), s.text())
     check("the desk sees that somebody watches", until(lambda: border() == "shared, 1 watching"), border())
@@ -253,7 +276,7 @@ def sharing(ck, key, pane, home, screen):
     t.run_in_slot(pane, [HOME + "/bin/claude", "SECOND"], HOME + "/proj", d["key"], "claude: " + d["title"], focus=False)
     check("another session takes the window: the guest is out", s.until(lambda s: s.last == "gone") and "SECOND" not in s.text(), s.text())
     got = http_("GET", "/api/shared?share=" + sid, cookie=gc)[1]
-    check("and told that his is not open", got == {"open": False, "label": "claude: Fix the login bug", "write": False}, got)
+    check("and told that his is not open", got == {"open": False, "label": "claude: Fix the login bug", "write": False, "ca": True}, got)
     check("there is nothing to stream", http_("GET", "/api/stream?share=" + sid, cookie=gc)[0] == 404)
     s.close()
     t.run_in_slot(pane, [HOME + "/bin/claude", "--resume", key.split(":")[1]], HOME + "/proj", key, "claude: Fix the login bug", focus=False)

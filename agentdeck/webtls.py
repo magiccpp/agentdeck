@@ -84,7 +84,8 @@ def own():
 
 
 def own_name():
-    """The first host name in the user's own certificate, or ''."""
+    """The first host name in the user's own certificate, or ''. If there are only names like
+    *.example.com: this computer's name in that domain."""
     pair = own()
     if not pair:
         return ""
@@ -93,13 +94,34 @@ def own_name():
                            capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return ""
-    return next(iter(re.findall(r"DNS:([\w.-]+)", r.stdout)), "")
+    names = re.findall(r"DNS:([\w.*-]+)", r.stdout)
+    return next((n for n in names if "*" not in n), names[0].replace("*", host_name(), 1) if names else "")
+
+
+def context(addresses):
+    """What the server speaks https with. Raises OSError, with a reason to show, if that cannot be done."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+
+    def locked():                           # openssl would ask for it on a terminal nobody looks at
+        raise OSError("the key has a passphrase; without one: openssl pkey -in KEY -out own.key")
+    pair = ensure(addresses)
+    try:
+        ctx.load_cert_chain(*pair, password=locked)
+    except ssl.SSLError as e:
+        why = "the key does not belong to the certificate" if e.reason in (
+            "KEY_VALUES_MISMATCH", "KEY_TYPE_MISMATCH", "NO_CERTIFICATE_ASSIGNED") else e.reason or e
+        raise OSError("%s, %s: %s" % (pair + (why,)))
+    return ctx
 
 
 def ensure(addresses):
     """(certificate file, key file) for these IPv4 addresses, or the user's own. Raises OSError if that
     cannot be done."""
     if own():
+        for p in own():
+            if not os.access(p, os.R_OK):
+                raise OSError(("cannot read " if os.path.exists(p) else "there is no ") + p)
         return own()
     if not shutil.which("openssl"):
         raise OSError("https needs openssl (sudo apt install openssl)")

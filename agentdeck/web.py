@@ -768,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
             p = next((p for p in t.panes() if p.slot and p.key == s["key"]), None)
             if url.path == "/api/shared":
                 return self.answer(200, {"open": bool(p), "label": p.label if p else s["label"],
-                                         "write": bool(s.get("write"))})
+                                         "write": bool(s.get("write")), "ca": not webtls.own()})
             if url.path == "/api/stream":
                 return self.stream(p.id if p else "", s["token"])
             return self.answer(404, {"error": "not found"})
@@ -926,16 +926,15 @@ def pass_for(key):
 
 
 def renew(srv, host):
-    """A certificate for the addresses this computer has now; new connections use it at once."""
-    srv.tls.load_cert_chain(*webtls.ensure(addresses() + ([host] if re.match(r"[\d.]+$", host) else [])))
+    """A certificate for the addresses this computer has now; new connections use it at once. If that
+    fails, e.g. because only one of the user's two files is there yet, the old one stays in use."""
+    srv.tls = webtls.context(addresses() + ([host] if re.match(r"[\d.]+$", host) else []))
 
 
 def main(host, port):
     try:
         srv = Server((host, int(port)), Handler)
         if not local(host):
-            srv.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            srv.tls.minimum_version = ssl.TLSVersion.TLSv1_2
             renew(srv, host)
     except (OSError, subprocess.SubprocessError) as e:
         t.tmux("set-option", "-g", "@adeck_web_error", "%s:%s: %s" % (host, port, e.strerror or e
