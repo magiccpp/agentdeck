@@ -226,6 +226,18 @@ async function run(who, options, browser) {
     check(who, "guest who may type: the field and the keys are there", await until(() => mate.locator("#say").isVisible()) && await mate.locator("#keys").isVisible()
       && !await mate.locator("#list").isVisible() && !await mate.locator("#fit").isVisible() && await mate.innerText("#watching") === "you can type");
     await until(async () => (await seen()).includes("news for the team"));
+    const fieldHigh = () => mate.evaluate(() => $("text").getBoundingClientRect().height > 30);
+    check(who, "and the field is as high as a line", await fieldHigh());
+    press("-l", ":close 1"); press("Enter");
+    check(who, "closed: it says so, and there is nothing to type with", await until(() => mate.locator("#waiting", {hasText: "not open"}).isVisible())
+      && !await mate.locator("#keys").isVisible() && !await mate.locator("#say").isVisible());
+    await mate.reload();
+    await until(() => mate.locator("#waiting", {hasText: "not open"}).isVisible());
+    if (shots) await mate.screenshot({path: path.join(shots, `${who}-closed.png`)});
+    press("-l", "S"); press("-l", "t"); await sleep(1500); press("q");
+    check(who, "sharing it again opens it, and the same link shows it", await until(async () => await mate.locator("#rows").isVisible() && (await seen()).includes("fake claude --resume")), await mate.locator("body").innerText() + deskScreen() + sizes());
+    check(who, "with a field of the right height", await mate.locator("#keys").isVisible() && await fieldHigh());
+    if (shots) await mate.screenshot({path: path.join(shots, `${who}-opened.png`)});
     if (await mate.getAttribute("#live", "aria-pressed") === "true") await mate.locator("#live").click();
     await mate.fill("#text", "a friend writes"); await mate.locator("#send").click();
     check(who, "and it arrives, at the desk too", await until(async () => (await seen()).split("a friend writes").length === 3) && await until(() => deskScreen().includes("a friend writes")), await seen());

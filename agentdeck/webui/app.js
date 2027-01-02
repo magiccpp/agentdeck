@@ -320,11 +320,12 @@ async function look() {                                         // until the ses
   try {
     const d = await api("shared?share=" + guest);
     $("label").textContent = d.label; document.title = d.label + " · AgentDeck";
-    if (writes !== d.write) { writes = d.write; setLive(writes && desk); }
-    $("watching").textContent = writes ? "you can type" : "watching";
-    document.body.classList.toggle("writer", writes); document.body.classList.toggle("watcher", !writes);
+    $("watching").textContent = d.write ? "you can type" : "watching";
+    document.body.classList.toggle("writer", d.write);
+    document.body.classList.toggle("watcher", !d.write || !d.open);       // no window: nothing to type into
+    if (writes !== d.write) { writes = d.write; setLive(writes && desk); } else grow();
     if (d.open) { $("waiting").hidden = true; $("term").hidden = false; pane = "shared"; return connect(); }
-    wait("This session has no window at the moment. It shows here as soon as it has one.");
+    wait("This session is not open at the moment. It shows here as soon as it is opened on the deck.");
   } catch (e) {
     document.body.classList.add("watcher");
     wait(e.status === 401 ? "This session is no longer shared." : "No connection to the deck. Trying again…");
@@ -375,7 +376,10 @@ function withMods(k) {
   if (/-|^(Space|BSpace|BTab|Escape)$/.test(k)) return k === "Space" && c ? "C-Space" : k;
   return (c ? "C-" : "") + (s ? "S-" : "") + k;
 }
-function grow() { text.style.height = "auto"; text.style.height = text.scrollHeight + 2 + "px"; }
+function grow() {
+  text.style.height = "auto";
+  if (text.scrollHeight) text.style.height = text.scrollHeight + 2 + "px";      // (0: it is not on the screen)
+}
 $("live").onclick = () => { setLive(!live); text.focus(); };
 $("ctrl").onclick = () => setCtrl(!ctrl);
 $("shift").onclick = () => setShift(!shift);

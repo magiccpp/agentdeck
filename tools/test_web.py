@@ -25,6 +25,7 @@ os.environ.update(HOME=HOME, AGENTDECK_SOCKET=SOCK, SHELL="/bin/bash", LANG="C.U
 sys.path.insert(0, ROOT)
 from agentdeck import tmuxctl as t      # noqa: E402  (after the environment is set)
 from agentdeck import web               # noqa: E402
+from agentdeck.sidebar import Sidebar   # noqa: E402
 
 failed = 0
 
@@ -306,6 +307,26 @@ def sharing(ck, key, pane, home, screen):
     check("taken back one by one", typed("intruder") == 401 and [x["token"] for x in web.shares.load()] == [watch_only])
     cmd("unshare all")
     check(":unshare all", until(lambda: "taken back" in screen()) and web.shares.load() == [], screen())
+    # a session without a window gets one, and is not closed for being idle
+    migr = http_("GET", "/api/sessions?q=migration", cookie=ck)[1]["sessions"][0]["key"]
+    window = lambda: next((p for p in t.panes() if p.key == migr), None)
+    was = next(p for p in t.panes() if p.active and p.window == p.main_window).id
+    keys("/"), keys("C-u"), keys("-l", "migration"), keys("Enter"), keys("S"), keys("w")
+    check("sharing a session that is not open opens it", until(lambda: "Share, to watch only" in screen() and window()), screen())
+    check("and the focus stays", next(p for p in t.panes() if p.active and p.window == p.main_window).id == was)
+    keys("q")
+    bar = Sidebar.__new__(Sidebar)
+    bar.state, bar.note = {"autoclose": 0.0001}, lambda *a: None
+    def idle():
+        for _ in range(3):
+            bar.watched, bar.panes = 0, [p for p in [window()] if p]
+            bar.watch_idle()
+            time.sleep(0.1)
+        return not window()
+    check("a shared one is not closed for being idle", not idle())
+    web.shares.remove()
+    check("another is", idle())
+    keys("/"), keys("C-u"), keys("-l", "login"), keys("Enter")
     web.shares.add("new:claude:1", "x")
     web.shares.rename("new:claude:1", "claude:abc")
     check("a new session keeps its link when it gets its name", web.shares.token("claude:abc") and not web.shares.token("new:claude:1"))

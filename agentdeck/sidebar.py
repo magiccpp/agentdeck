@@ -385,7 +385,7 @@ class Sidebar:
 
     def share(self, arg="", write=False):
         """A link for others to watch a session, or to type in it too: the selected one, or that of
-        window arg."""
+        window arg. A session without a window gets one: there would be nothing to see."""
         from . import web
         s = self.current()
         p = t.slots(self.panes).get(int(arg)) if arg.isdigit() else None
@@ -397,6 +397,13 @@ class Sidebar:
         err = "" if web.running() else web.start()
         if err:
             return self.note(err, 8)
+        self.panes = t.panes()
+        if not any(q.key == key for q in self.panes):
+            how = self.how_to_open(s)
+            if not how:
+                return
+            t.open_quietly(*how)
+            self.panes = t.panes()
         try:
             urls = web.urls(shares.add(key, label, write))
         except OSError as e:
@@ -443,15 +450,15 @@ class Sidebar:
         Idle means, between two looks a minute apart: the terminal shows the same, the agent
         runs no command of its own, and its processes used next to no CPU. The session stays
         in the list and can be resumed. Shells and editors are never closed: they hold what
-        is not saved anywhere. What was seen is kept on the pane, so a restart of this panel
+        is not saved anywhere. Nor are shared sessions: others may look at them. What was seen is kept on the pane, so a restart of this panel
         does not start the clock again."""
         now, limit = time.time(), self.autoclose() * 60
         if not limit or now - self.watched < 60:
             return
         self.watched = now
-        closed = []
+        closed, shared = [], {s["key"] for s in shares.load()}
         for p in self.panes:
-            if p.key.split(":")[0] not in src.CODING:      # shells, vim and chats are left alone
+            if p.key.split(":")[0] not in src.CODING or p.key in shared:    # shells, vim and chats are left alone
                 continue
             try:
                 pid = int(t.tmux("display-message", "-p", "-t", p.id, "#{pane_pid}"))
@@ -540,6 +547,16 @@ class Sidebar:
         t.run_in_slot(target.id, argv, cwd, key, label)
         self.panes = t.panes()
 
+    def how_to_open(self, s):
+        """(argv, cwd, key, label) to resume a session with; None, and a note why, if that cannot be."""
+        argv = src.command(s.agent, s.id, path=s.path)
+        if not argv:
+            return self.note("%s is not installed here" % src.AGENTS[s.agent]["name"])
+        cwd = s.cwd or src.HOME
+        if not os.path.isdir(cwd):
+            return self.note("folder is gone: %s" % short_path(cwd), 6)
+        return argv, cwd, s.key, "%s: %s" % (s.agent, clip(s.title, 60))
+
     def open_session(self, s):
         if s.agent == "folder":
             return self.toggle_folder(s.id)
@@ -547,13 +564,9 @@ class Sidebar:
             if p.key == s.key:              # already running: just go there
                 t.focus(p.slot)
                 return
-        argv = src.command(s.agent, s.id, path=s.path)
-        if not argv:
-            return self.note("%s is not installed here" % src.AGENTS[s.agent]["name"])
-        cwd = s.cwd or src.HOME
-        if not os.path.isdir(cwd):
-            return self.note("folder is gone: %s" % short_path(cwd), 6)
-        self.launch(argv, cwd, s.key, "%s: %s" % (s.agent, clip(s.title, 60)))
+        how = self.how_to_open(s)
+        if how:
+            self.launch(*how)
 
     def start_new(self, agent, cwd):
         cwd = os.path.abspath(os.path.expanduser(cwd.strip() or "~"))

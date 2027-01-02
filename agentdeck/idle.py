@@ -14,11 +14,15 @@ PANE = os.environ.get("TMUX_PANE", "")
 
 
 def set_opts(key="", label=""):
+    """Tag this window as an empty one, or as a shell.
+
+    Only while it is ours, which tmux looks at in the same go: an agent may take the window while
+    this program is still starting, and the agent's tags must not be wiped by a late command."""
+    ours = "#{||:#{==:#{pane_pid},%d},#{==:#{pane_pid},%d}}" % (os.getpid(), os.getppid())
+    cmds = []
     for opt, val in (("@adeck_key", key), ("@adeck_label", label), ("@adeck_cwd", ""), ("@adeck_hidden", "")):
-        if val:
-            tmux("set-option", "-p", "-t", PANE, opt, val)
-        else:
-            tmux("set-option", "-p", "-u", "-t", PANE, opt)
+        cmds.append("set-option -p%s -t %s %s %s" % ("" if val else " -u", PANE, opt, val))
+    tmux("if-shell", "-F", "-t", PANE, ours, " ; ".join(cmds))
 
 
 def shrink():
