@@ -231,7 +231,8 @@ async function run(who, options, browser) {
     press("-l", ":close 1"); press("Enter");
     check(who, "closed: it says so, and there is nothing to type with", await until(() => mate.locator("#waiting", {hasText: "not open"}).isVisible())
       && !await mate.locator("#keys").isVisible() && !await mate.locator("#say").isVisible());
-    await mate.reload();
+    await mate.reload(); await until(() => mate.locator("#waiting", {hasText: "not open"}).isVisible());
+    check(who, "and no other button either", await mate.locator("button:visible").count() === 0);
     await until(() => mate.locator("#waiting", {hasText: "not open"}).isVisible());
     if (shots) await mate.screenshot({path: path.join(shots, `${who}-closed.png`)});
     press("-l", "S"); press("-l", "t"); await sleep(1500); press("q");
